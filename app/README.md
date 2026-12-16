@@ -66,15 +66,6 @@ $env:DB_BACKEND="sqlite"
 > 默认端口为 5001（避免与本机其他课程项目的 5000 端口冲突）。
 > 如需换端口：`python app.py 5002`，或 PowerShell 中先执行 `$env:PORT=5002` 再运行。
 
-演示账号：
-
-| 账号 | 密码 | 角色 |
-|---|---|---|
-| admin | admin123 | 系统管理员 |
-| manager | manager123 | 园区负责人 |
-| grower | grower123 | 种植者 |
-| viewer | viewer123 | 普通用户 |
-
 ## 3. 摄像头接入
 
 项目支持两种摄像头来源，对外都提供同一套接口：`/stream`（MJPEG 实时流）与 `/capture`（单帧 JPEG）。

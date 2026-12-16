@@ -30,6 +30,7 @@
       </div>
     </div>
     <div class="top-right">
+      <span class="live-pill" id="livePill"><i></i>实时监测</span>
       <select id="farmSelect" class="ghost-btn farm-select" title="切换微农园数据源">
         <option value="1">加载数据源…</option>
       </select>
@@ -41,11 +42,11 @@
   <section class="summary-row">
     <article class="summary-card">
       <div class="summary-icon temp"><svg><use href="#i-temp"></use></svg></div>
-      <div><p>平均气温</p><strong id="sumTemp">--</strong><em>℃</em></div>
+      <div><p>近 1 小时均温</p><strong id="sumTemp">--</strong><em>℃</em></div>
     </article>
     <article class="summary-card">
       <div class="summary-icon water"><svg><use href="#i-water"></use></svg></div>
-      <div><p>平均湿度</p><strong id="sumHumi">--</strong><em>%</em></div>
+      <div><p>近 1 小时均湿</p><strong id="sumHumi">--</strong><em>%</em></div>
     </article>
     <article class="summary-card">
       <div class="summary-icon device"><svg><use href="#i-device"></use></svg></div>
@@ -53,7 +54,7 @@
     </article>
     <article class="summary-card">
       <div class="summary-icon rain"><svg><use href="#i-rain"></use></svg></div>
-      <div><p>今日降雨</p><strong id="sumRain">--</strong><em>mm</em></div>
+      <div><p>近 24 小时降雨</p><strong id="sumRain">--</strong><em>mm</em></div>
     </article>
     <article class="summary-card">
       <div class="summary-icon alarm"><svg><use href="#i-alarm"></use></svg></div>

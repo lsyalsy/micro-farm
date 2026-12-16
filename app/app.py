@@ -43,6 +43,13 @@ import db as dbx
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"
 
+# 大屏实时数据新鲜度阈值（秒）：超过该时间没有新遥测，大屏按“暂无数据”展示，而不是继续显示旧值
+DATA_FRESH_SECONDS = int(os.environ.get("DATA_FRESH_SECONDS", "180") or 180)
+
+
+def fresh_cutoff(seconds: int | None = None) -> str:
+    return (datetime.now() - timedelta(seconds=seconds or DATA_FRESH_SECONDS)).strftime("%Y-%m-%d %H:%M:%S")
+
 
 class MicroFarmJSONProvider(DefaultJSONProvider):
     """把 SQL Server 返回的 datetime 序列化为前端熟悉的字符串格式。"""
@@ -194,7 +201,7 @@ def ensure_screen_data(con: dbx.Connection) -> None:
     def recent_minutes() -> int:
         row = con.execute(
             "SELECT COUNT(*) FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-            "WHERE s.measure_type='air_temperature' "
+            "WHERE s.sensor_code='S-07' "
             "AND r.ts >= datetime('now','localtime','-10 minutes')").fetchone()
         return row[0]
 
@@ -318,24 +325,6 @@ def normalize_camera_urls(con: dbx.Connection) -> None:
         if normalized != row["stream_url"]:
             con.execute("UPDATE camera SET stream_url=?, ip=? WHERE camera_id=?",
                         (normalized, urlparse(normalized).hostname or "", row["camera_id"]))
-
-
-def ensure_recent_demo_data() -> None:
-    """演示库闲置后自动补齐最近 1 小时数据，避免大屏和看板空白。"""
-    recent = query_one("SELECT COUNT(*) AS c FROM reading WHERE farm_id=1 "
-                       "AND ts >= datetime('now','localtime','-10 minutes')")["c"]
-    if recent:
-        return
-    node = query_one("SELECT status, last_heartbeat FROM sensor_node WHERE node_sn='N-01'")
-    if node and node["status"] == 1 and node["last_heartbeat"]:
-        try:
-            if parse_dt(node["last_heartbeat"]) > datetime.now() - timedelta(seconds=90):
-                return  # 真实硬件正在上报，不用演示数据覆盖
-        except (ValueError, TypeError):
-            pass
-    con = get_db()
-    ensure_screen_data(con)
-    con.commit()
 
 
 def normalize_stream_url(raw: str) -> str:
@@ -463,7 +452,7 @@ def init_db(config: dict, camera_url: str | None = None) -> None:
             # 初始化 24 小时历史数据
             values = {"S-01": (19.0, 22.5), "S-02": (42.0, 50.0), "S-03": (5.1, 5.6),
                       "S-04": (18.0, 23.0), "S-05": (58.0, 72.0), "S-06": (28000, 42000)}
-            base = datetime.now().replace(minute=0, second=0, microsecond=0)
+            base = datetime.now().replace(second=0, microsecond=0)
             for i in range(24, -1, -1):
                 ts = (base - timedelta(hours=i)).isoformat(sep=" ")
                 for sid, (lo, hi) in values.items():
@@ -1284,18 +1273,17 @@ def register_routes(app: Flask):
     @app.get("/api/farms/<int:farm_id>/dashboard")
     @login_required
     def api_dashboard(farm_id):
-        if farm_id == 1:
-            ensure_recent_demo_data()
         farm = query_one("SELECT * FROM farm WHERE farm_id=? AND status=1", (farm_id,))
         if not farm:
             return fail(40401, "园区不存在", 404)
         if not has_permission("user:manage") and farm["owner_id"] != session["user_id"] and not farm["is_public"]:
             return fail(40301, "无权查看该园区", 403)
+        cutoff = fresh_cutoff()
         latest = query(
             "SELECT s.measure_type, r.value, r.unit, r.ts FROM reading r "
             "JOIN sensor s ON s.sensor_id=r.sensor_id "
-            "WHERE r.farm_id=? AND r.quality<>2 AND r.ts=(SELECT MAX(ts) FROM reading r2 "
-            "WHERE r2.sensor_id=r.sensor_id) ORDER BY s.sensor_id", (farm_id,))
+            "WHERE r.farm_id=? AND r.quality<>2 AND r.ts>=? AND r.ts=(SELECT MAX(ts) FROM reading r2 "
+            "WHERE r2.sensor_id=r.sensor_id) ORDER BY s.sensor_id", (farm_id, cutoff))
         nodes = query("SELECT status, COUNT(*) AS c FROM sensor_node WHERE farm_id=? GROUP BY status", (farm_id,))
         node_map = {r["status"]: r["c"] for r in nodes}
         alarms = query("SELECT a.*, n.node_sn FROM alarm a LEFT JOIN sensor_node n ON n.node_id=a.node_id "
@@ -1310,8 +1298,6 @@ def register_routes(app: Flask):
     @app.get("/api/farms/<int:farm_id>/history")
     @login_required
     def api_history(farm_id):
-        if farm_id == 1:
-            ensure_recent_demo_data()
         metric = request.args.get("metric", "soil_moisture")
         try:
             hours = min(max(int(request.args.get("hours", 24)), 1), 720)
@@ -1340,8 +1326,6 @@ def register_routes(app: Flask):
     @app.get("/api/farms/<int:farm_id>/history/all")
     @login_required
     def api_history_all(farm_id):
-        if farm_id == 1:
-            ensure_recent_demo_data()
         try:
             hours = min(max(int(request.args.get("hours", 24)), 1), 720)
         except ValueError:
@@ -1432,13 +1416,21 @@ def register_routes(app: Flask):
         if not farm:
             return fail(40401, "微农园不存在", 404)
         mark_stale_devices_offline()
-        if farm_id == 1:
-            ensure_recent_demo_data()
+        cutoff = fresh_cutoff()
+        fresh_count = query_one(
+            "SELECT COUNT(*) AS c FROM reading WHERE farm_id=? AND quality<>2 AND ts>=?",
+            (farm_id, cutoff))["c"]
+        fresh = fresh_count > 0
+        last_row = query_one("SELECT MAX(ts) AS ts FROM reading WHERE farm_id=?", (farm_id,))
+        last_data_at = last_row["ts"] if last_row else None
         latest = {}
         for metric, (name, default_unit) in SCREEN_METRICS.items():
-            row = query_one(
-                "SELECT r.value, r.ts, s.unit FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE r.farm_id=? AND s.measure_type=? ORDER BY r.ts DESC LIMIT 1", (farm_id, metric))
+            row = None
+            if fresh:
+                row = query_one(
+                    "SELECT r.value, r.ts, s.unit FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                    "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? ORDER BY r.ts DESC LIMIT 1",
+                    (farm_id, metric, cutoff))
             latest[metric] = {
                 "name": name,
                 "value": round(row["value"], 2) if row else None,
@@ -1447,31 +1439,46 @@ def register_routes(app: Flask):
             }
         trends = {}
         for metric in SCREEN_METRICS:
-            rows = query(
-                "SELECT r.ts, r.value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE r.farm_id=? AND s.measure_type=? "
-                "AND r.ts >= datetime('now','localtime','-65 minutes') ORDER BY r.ts", (farm_id, metric))
+            rows = []
+            if fresh:
+                rows = query(
+                    "SELECT r.ts, r.value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                    "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? "
+                    "AND r.ts >= datetime('now','localtime','-65 minutes') ORDER BY r.ts",
+                    (farm_id, metric, cutoff))
             trends[metric] = [{"ts": r["ts"], "value": round(r["value"], 2)} for r in rows]
-        rain = query(
-            "SELECT r.ts, r.value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-            "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' ORDER BY r.ts DESC LIMIT 24",
-            (farm_id,))
-        rain = list(reversed([{"ts": r["ts"], "value": round(r["value"], 2)} for r in rain]))
+        # 小时降雨按整点聚合（同一小时内多条采样取平均），避免模拟节点高频上报把柱子刷成分钟级
+        rain = []
+        if fresh:
+            rain_rows = query(
+                "SELECT substr(r.ts,1,13) AS hour, ROUND(AVG(r.value),2) AS value "
+                "FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' "
+                "AND r.ts >= datetime('now','localtime','-24 hours') "
+                "GROUP BY substr(r.ts,1,13) ORDER BY hour", (farm_id,))
+            rain = [{"ts": f"{r['hour']}:00:00", "value": r["value"]} for r in rain_rows]
         today = datetime.now().strftime("%Y-%m-%d")
-        avg_temp = query_one(
-            "SELECT ROUND(AVG(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-            "WHERE r.farm_id=? AND s.measure_type='air_temperature' "
-            "AND r.ts >= datetime('now','localtime','-60 minutes')", (farm_id,))["v"]
-        avg_humi = query_one(
-            "SELECT ROUND(AVG(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-            "WHERE r.farm_id=? AND s.measure_type='air_humidity' "
-            "AND r.ts >= datetime('now','localtime','-60 minutes')", (farm_id,))["v"]
+        avg_temp = None
+        avg_humi = None
+        rain_total = None
+        if fresh:
+            avg_temp = query_one(
+                "SELECT ROUND(AVG(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                "WHERE r.farm_id=? AND s.measure_type='air_temperature' "
+                "AND r.ts >= datetime('now','localtime','-60 minutes')", (farm_id,))["v"]
+            avg_humi = query_one(
+                "SELECT ROUND(AVG(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                "WHERE r.farm_id=? AND s.measure_type='air_humidity' "
+                "AND r.ts >= datetime('now','localtime','-60 minutes')", (farm_id,))["v"]
+            # 近 24 小时降雨量 = 各小时平均降雨量的总和，而不是把所有高频采样值直接相加
+            rain_total = query_one(
+                "SELECT ROUND(COALESCE(SUM(h.v),0),1) AS v FROM ("
+                "SELECT AVG(r.value) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' "
+                "AND r.ts >= datetime('now','localtime','-24 hours') "
+                "GROUP BY substr(r.ts,1,13)) h", (farm_id,))["v"] or 0
         online = query_one("SELECT COUNT(*) AS c FROM sensor_node WHERE status=1 AND farm_id=?",
                            (farm_id,))["c"]
-        rain_total = query_one(
-            "SELECT ROUND(SUM(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-            "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' "
-            "AND r.ts >= datetime('now','localtime','-24 hours')", (farm_id,))["v"] or 0
         alarms_today = query_one(
             "SELECT COUNT(*) AS c FROM alarm WHERE status=0 AND farm_id=? AND date(created_at)=?",
             (farm_id, today))["c"]
@@ -1494,6 +1501,8 @@ def register_routes(app: Flask):
                                (farm_id,))["c"]
         return jsonify({
             "code": 0,
+            "fresh": fresh,
+            "last_data_at": last_data_at,
             "farm": {"farm_id": farm["farm_id"], "name": farm["name"]},
             "summary": {"avg_temperature": avg_temp, "avg_humidity": avg_humi,
                         "online_devices": online, "rain_today": rain_total, "alarms_today": alarms_today},
@@ -1506,9 +1515,9 @@ def register_routes(app: Flask):
             "alerts": alerts,
             "cameras": {"total": cam_total, "online": cam_online},
             "system": {
-                "stack": "ESP32-S3 / 电脑模拟节点 + MicroPython/Python + HTTP + Flask + SQLite/SQL Server + Canvas",
+                "stack": "ESP32-S3 / 电脑模拟节点 + MicroPython / Python + HTTP + Flask + SQLite + Canvas",
                 "link": "节点（ESP32 或电脑端同一协议客户端）→ HTTP → Flask → 数据库 → Web 大屏",
-                "period": "采集 10 秒 / 上报 1 分钟",
+                "period": "遥测 10~60 秒 / 心跳 30 秒",
                 "video": f"{cam_total} 路视频接入，当前在线 {cam_online} 路",
             },
             "server_time": now_iso(),
