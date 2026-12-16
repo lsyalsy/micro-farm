@@ -22,12 +22,9 @@ function esc(text) {
   }[c]));
 }
 
-const farmParam = Number(new URLSearchParams(window.location.search).get("farm_id"));
-let savedFarm = 0;
-try { savedFarm = Number(localStorage.getItem("mf_screen_farm")) || 0; } catch { savedFarm = 0; }
 const state = {
   data: null, timer: null, cameraTimer: null, toastTimer: null, toastKey: "",
-  farmId: farmParam || savedFarm || 1,
+  dashboardSeq: 0, cameraSeq: 0, dashboardLoading: false, cameraLoading: false,
 };
 
 function fmt(v, digits = 1) {
@@ -97,7 +94,7 @@ function renderAlerts(alerts, fresh = true) {
       : '<div class="alert-item">当前暂无传感器上报数据，等待节点重新接入</div>';
     $("toastTitle").textContent = fresh ? "系统运行正常" : "等待数据接入";
     $("toastTitle").style.color = fresh ? "var(--green)" : "var(--orange)";
-    $("toastText").textContent = fresh ? "暂无告警，数据接入正常" : "当前没有新的遥测数据，请检查节点或模拟器是否运行";
+    $("toastText").textContent = fresh ? "暂无告警，数据接入正常" : "当前没有新的遥测数据，请检查采集终端是否运行";
     const key = fresh ? "none" : "stale";
     if (state.toastKey !== key) {
       state.toastKey = key;
@@ -131,7 +128,7 @@ function flashToast() {
 
 function renderDevice(device, system) {
   if (device) {
-    $("deviceId").textContent = device.device_id || "N-01";
+    $("deviceId").textContent = device.device_id || "--";
     $("deviceStatus").textContent = device.status === "online" ? "在线" : "离线";
     $("deviceStatus").style.color = device.status === "online" ? "var(--green)" : "var(--red)";
     $("lastSeen").textContent = (device.last_seen || "--").slice(11, 19) || "--";
@@ -151,11 +148,12 @@ function cameraTile(cam) {
   const tile = document.createElement("figure");
   tile.className = "video-card";
   tile.dataset.id = cam.camera_id;
-  const hint = cam.configured ? "等待摄像头画面" : "管理端配置视频流地址";
+  const hint = !cam.configured ? "管理端配置视频流地址"
+    : (cam.source_type === "upload" ? "等待最新画面" : "等待摄像头画面");
   tile.innerHTML = `
     <img class="cam-feed" alt="${esc(cam.name || "摄像头")}">
     <div class="cam-offline"><span><b>未连接</b><small>${hint}</small></span></div>
-    <span class="cam-tag">${cam.resolution || "MJPEG"}</span>
+    <span class="cam-tag">${cam.source_type === "upload" ? "定时画面" : (cam.resolution || "视频流")}</span>
     <figcaption><i></i>${cam.name}</figcaption>`;
   tile.addEventListener("click", () => {
     if (tile.classList.contains("online")) {
@@ -164,6 +162,30 @@ function cameraTile(cam) {
     }
   });
   return tile;
+}
+
+function stopCameraFeed(img) {
+  if (!img) return;
+  const generation = (Number(img.dataset.generation) || 0) + 1;
+  img.dataset.generation = String(generation);
+  if (img.dataset.connectTimer) clearTimeout(Number(img.dataset.connectTimer));
+  img.dataset.connectTimer = "";
+  img.onload = img.onerror = null;
+  img.dataset.loading = "";
+  if (img._frameAbort) {
+    img._frameAbort.abort();
+    img._frameAbort = null;
+  }
+  if (img.dataset.objectUrl) {
+    URL.revokeObjectURL(img.dataset.objectUrl);
+    img.dataset.objectUrl = "";
+  }
+  img.removeAttribute("src");
+  img.closest(".video-card")?.classList.remove("online");
+}
+
+function stopAllCameraFeeds() {
+  document.querySelectorAll("#cameraGrid .cam-feed").forEach(stopCameraFeed);
 }
 
 function updateCameraTile(cam) {
@@ -175,58 +197,125 @@ function updateCameraTile(cam) {
   }
   const img = tile.querySelector(".cam-feed");
   const hint = !cam.configured ? "管理端配置视频流地址"
-    : (cam.online ? "正在建立图传连接" : "摄像头画面未连接");
+    : (cam.source_type === "upload"
+      ? (cam.online ? "正在接收最新画面" : "等待最新画面")
+      : (cam.online ? "正在建立图传连接" : "摄像头画面未连接"));
   tile.querySelector(".cam-offline small").textContent = hint;
 
+  if (document.hidden || !tile.isConnected) {
+    stopCameraFeed(img);
+    return;
+  }
+
+  if (cam.source_type === "upload" && !cam.live) {
+    if (img.dataset.mode !== "upload") stopCameraFeed(img);
+    img.dataset.mode = "upload";
+    const generation = (Number(img.dataset.generation) || 0) + 1;
+    img.dataset.generation = String(generation);
+    if (img._frameAbort) img._frameAbort.abort();
+    const controller = new AbortController();
+    img._frameAbort = controller;
+    fetch(`${cam.frame_url}?t=${Date.now()}`, {
+      cache: "no-store", signal: controller.signal,
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error("尚无画面");
+        cam.online = res.headers.get("X-Camera-Online") === "1";
+        return res.blob();
+      })
+      .then((blob) => {
+        if (!tile.isConnected || document.hidden ||
+            Number(img.dataset.generation) !== generation) return;
+        const objectUrl = URL.createObjectURL(blob);
+        img.onload = () => {
+          if (img.dataset.objectUrl) URL.revokeObjectURL(img.dataset.objectUrl);
+          img.dataset.objectUrl = objectUrl;
+          tile.classList.add("has-last-frame");
+          tile.classList.toggle("online", cam.online);
+        };
+        img.src = objectUrl;
+      })
+      .catch((err) => {
+        if (err.name === "AbortError") return;
+        if (Number(img.dataset.generation) === generation) tile.classList.remove("online");
+      });
+    return;
+  }
+
   if (!cam.online || !cam.stream) {
-    tile.classList.remove("online");
-    img.dataset.loading = "";
-    img.onload = img.onerror = null;
-    if (img.getAttribute("src")) img.removeAttribute("src");
+    stopCameraFeed(img);
     return;
   }
   if (tile.classList.contains("online") || img.dataset.loading === "1") return;
+  if (img.dataset.mode !== "stream") stopCameraFeed(img);
+  img.dataset.mode = "stream";
+  const generation = (Number(img.dataset.generation) || 0) + 1;
+  img.dataset.generation = String(generation);
   img.dataset.loading = "1";
-  const timer = setTimeout(() => {
-    if (!tile.classList.contains("online")) {
-      img.removeAttribute("src");
-      img.dataset.loading = "";
-    }
-  }, 8000);
+  img.dataset.connectTimer = String(setTimeout(() => {
+    if (Number(img.dataset.generation) !== generation) return;
+    img.removeAttribute("src");
+    img.dataset.loading = "";
+    img.dataset.connectTimer = "";
+  }, 8000));
   img.onload = () => {
-    clearTimeout(timer);
-    tile.classList.add("online");
+    if (Number(img.dataset.generation) !== generation) return;
+    clearTimeout(Number(img.dataset.connectTimer));
+    img.dataset.connectTimer = "";
+    tile.classList.add("online", "has-last-frame");
     img.dataset.loading = "";
   };
   img.onerror = () => {
-    clearTimeout(timer);
+    if (Number(img.dataset.generation) !== generation) return;
+    clearTimeout(Number(img.dataset.connectTimer));
+    img.dataset.connectTimer = "";
     tile.classList.remove("online");
     img.dataset.loading = "";
-    setTimeout(() => updateCameraTile(cam), 10000);
+    // 不额外创建重试定时器；每 5 秒的状态轮询会统一重试，避免计时器叠加。
   };
   img.src = `${cam.stream}?t=${Date.now()}`;
+  // 某些代理会先挂起响应头；首帧 10 秒未建立时释放连接，下一轮重新拉取。
+  clearTimeout(Number(img.dataset.firstFrameTimer));
+  img.dataset.firstFrameTimer = String(setTimeout(() => {
+    if (Number(img.dataset.generation) !== generation || tile.classList.contains("online")) return;
+    stopCameraFeed(img);
+    img.dataset.loading = "";
+  }, 10000));
 }
 
 function renderCameras(cams) {
   const grid = $("cameraGrid");
-  if (grid.children.length !== cams.length) {
-    grid.innerHTML = "";
-    cams.forEach((cam) => grid.appendChild(cameraTile(cam)));
-  }
+  const activeIds = new Set(cams.map((cam) => Number(cam.camera_id)));
+  Array.from(grid.children).forEach((tile) => {
+    if (!activeIds.has(Number(tile.dataset.id))) {
+      stopCameraFeed(tile.querySelector(".cam-feed"));
+      tile.remove();
+    }
+  });
   cams.forEach(updateCameraTile);
   const online = cams.filter((c) => c.online).length;
+  const uploadCount = cams.filter((c) => c.source_type === "upload" && !c.live).length;
+  const liveCount = cams.filter((c) => c.live).length;
+  const modeText = liveCount ? `${liveCount} 路中继直播 · MJPEG`
+    : (uploadCount ? `${uploadCount} 路定时画面 · 约 5 秒更新` : "视频流 / 图片画面");
   $("cameraTitle").textContent = `${cams.length} 路接入`;
-  $("cameraSummary").textContent = `ESP32-S3 / 视频源 · MJPEG · 在线 ${online}/${cams.length} 路`;
+  $("cameraSummary").textContent = `${modeText} · 在线 ${online}/${cams.length} 路`;
 }
 
 async function loadCameras() {
-  const farmId = state.farmId;
+  if (document.hidden || state.cameraLoading) return;
+  state.cameraLoading = true;
+  const seq = ++state.cameraSeq;
   try {
-    const body = await getJSON(`/api/cameras?farm_id=${farmId}`);
-    if (farmId !== state.farmId) return; // 切换微农园后丢弃过期响应
+    const body = await getJSON("/api/cameras");
+    if (seq !== state.cameraSeq || document.hidden) return;
     renderCameras(body.data || []);
   } catch {
-    if (farmId === state.farmId) $("cameraSummary").textContent = "摄像头服务不可用";
+    if (seq === state.cameraSeq && !document.hidden) {
+      $("cameraSummary").textContent = "摄像头服务不可用";
+    }
+  } finally {
+    state.cameraLoading = false;
   }
 }
 
@@ -706,10 +795,12 @@ function drawAll(data) {
 }
 
 async function load() {
-  const farmId = state.farmId;
+  if (document.hidden || state.dashboardLoading) return;
+  state.dashboardLoading = true;
+  const seq = ++state.dashboardSeq;
   try {
-    const body = await getJSON(`/api/screen/dashboard?farm_id=${farmId}`);
-    if (farmId !== state.farmId) return; // 切换微农园后丢弃过期响应
+    const body = await getJSON("/api/screen/dashboard");
+    if (seq !== state.dashboardSeq) return;
     state.data = body;
     const fresh = body.fresh !== false;
     const pill = $("livePill");
@@ -717,60 +808,42 @@ async function load() {
       pill.classList.toggle("stale", !fresh);
       pill.innerHTML = `<i></i>${fresh ? "实时监测" : "等待数据"}`;
     }
-    if (body.farm && body.farm.name) {
-      $("farmHeading").textContent = `· ${body.farm.name}环境监测数据大屏`;
-    }
     renderSummary(body.summary);
     renderSensors(body.latest);
     renderAlerts(body.alerts, fresh);
     renderDevice(body.device, body.system);
     drawAll(body);
   } catch (err) {
-    if (farmId !== state.farmId) return;
+    if (seq !== state.dashboardSeq) return;
     $("toastTitle").textContent = "数据连接异常";
     $("toastTitle").style.color = "var(--red)";
     $("toastText").textContent = err.message || "无法连接数据库，请检查服务";
+  } finally {
+    state.dashboardLoading = false;
   }
-}
-
-async function loadFarms() {
-  try {
-    const body = await getJSON("/api/screen/farms");
-    const farms = body.data || [];
-    const sel = $("farmSelect");
-    if (!farms.length) { sel.style.display = "none"; return; }
-    if (!farms.some((f) => f.farm_id === state.farmId)) state.farmId = farms[0].farm_id;
-    sel.innerHTML = farms.map((f) =>
-      `<option value="${f.farm_id}">${f.name}</option>`).join("");
-    sel.value = String(state.farmId);
-    sel.addEventListener("change", () => selectFarm(Number(sel.value)));
-  } catch {
-    $("farmSelect").style.display = "none";
-  }
-}
-
-function selectFarm(id) {
-  if (id === state.farmId) return;
-  state.farmId = id;
-  try { localStorage.setItem("mf_screen_farm", String(id)); } catch { /* 忽略 */ }
-  const url = new URL(window.location.href);
-  url.searchParams.set("farm_id", String(id));
-  history.replaceState(null, "", url);
-  state.toastKey = "";
-  $("cameraGrid").innerHTML = "";
-  load();
-  loadCameras();
 }
 
 async function init() {
   clock();
   setInterval(clock, 1000);
   loadSession();
-  await loadFarms();
   load();
   loadCameras();
   state.timer = setInterval(load, 3000);
   state.cameraTimer = setInterval(loadCameras, 5000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      state.cameraSeq += 1;
+      stopAllCameraFeeds();
+    } else {
+      load();
+      loadCameras();
+    }
+  });
+  window.addEventListener("pagehide", () => {
+    state.cameraSeq += 1;
+    stopAllCameraFeeds();
+  });
   window.addEventListener("resize", () => {
     clearTimeout(window.__resizeTimer);
     window.__resizeTimer = setTimeout(() => { if (state.data) drawAll(state.data); }, 180);

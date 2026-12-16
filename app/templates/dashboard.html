@@ -183,15 +183,21 @@
       <div id="manageCameraGrid" class="camera-manage-grid"></div>
       <div class="two-col">
         <article class="card">
-          <div class="card-head"><h3>摄像头配置</h3><span class="muted">只填 IP 即可自动补全；该固件流在 :81/stream</span></div>
+          <div class="card-head"><h3>摄像头配置</h3><span class="muted">普通流支持 IP:81；ESP32 也可主动直传 JPEG</span></div>
           <form id="cameraForm" class="form-grid">
             <input id="cameraId" type="hidden">
             <label>选择已有摄像头<select id="cameraPick"><option value="">＋ 新建摄像头</option></select></label>
+            <label>接入模式<select id="cameraSource"><option value="stream">普通视频流 / frp 中转</option><option value="upload">ESP32 定时直传 JPEG</option></select></label>
             <label>名称<input id="cameraName" placeholder="微农园全景" required></label>
-            <label>摄像头 IP / 视频流地址<input id="cameraUrl" placeholder="只填 IP，如 10.201.252.185；也可填 http://IP:81/stream"></label>
-            <label>分辨率<input id="cameraRes" placeholder="QVGA 320×240"></label>
+            <label id="cameraUrlLabel">摄像头 IP / 视频流地址<input id="cameraUrl" placeholder="只填 IP，如 10.201.252.185；也可填 http://IP:81/stream"></label>
+            <label>分辨率<input id="cameraRes" placeholder="QVGA 320×240 / ESP32 定时 JPEG"></label>
             <button class="primary-btn" type="submit">保存摄像头</button>
             <button id="cameraResetBtn" class="ghost-btn" type="button">清空表单</button>
+            <div id="cameraUploadBox" class="upload-config" hidden>
+              <p><b>设备上传配置</b><span>Token 只在创建或重置时完整显示；请复制到 `hardware/camera/upload_main.py` 顶部。</span></p>
+              <pre id="cameraUploadConfig"></pre>
+              <button id="cameraRotateBtn" class="ghost-btn" type="button">重置 Token（旧 Token 立即失效）</button>
+            </div>
             <p id="cameraMsg" class="form-msg"></p>
           </form>
         </article>

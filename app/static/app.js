@@ -8,6 +8,7 @@ const state = {
   view: "overview",
   roles: [],
   cameras: [],
+  cameraSecrets: {},
   previewCamera: null,
   timer: null,
 };
@@ -113,6 +114,7 @@ async function loadOverview() {
     <td>${n.rssi ?? "--"} dBm</td><td>${esc((n.last_heartbeat || "--").slice(11, 19))}</td>
     <td>${statusBadge(n.status === 1)}</td></tr>`).join("");
 
+  state.cameras = cams;
   state.previewCamera = cams.find((c) => c.configured) || cams[0] || null;
   $("camName").textContent = state.previewCamera
     ? `${state.previewCamera.name} · ${state.previewCamera.resolution || ""}` : "--";
@@ -131,41 +133,125 @@ async function loadOverviewNodesFallback() {
 }
 
 function cameraFeedHtml(cam, key) {
+  const hint = !cam.configured ? "请在下方配置视频流地址"
+    : (cam.source_type === "upload" ? "等待 ESP32 上传最新画面" : "等待摄像头画面");
   return `
     <img class="cam-feed" data-key="${key}" alt="">
-    <div class="cam-offline"><span><b>未连接</b><small>${cam.configured ? "等待摄像头画面" : "请在下方配置视频流地址"}</small></span></div>`;
+    <div class="cam-offline"><span><b>未连接</b><small>${hint}</small></span></div>`;
+}
+
+function stopOneCameraFeed(img) {
+  if (!img) return;
+  img.dataset.generation = String((Number(img.dataset.generation) || 0) + 1);
+  if (img._connectTimer) clearTimeout(img._connectTimer);
+  if (img._retryTimer) clearTimeout(img._retryTimer);
+  img._connectTimer = img._retryTimer = null;
+  img.onload = img.onerror = null;
+  img.dataset.loading = "";
+  if (img._frameAbort) {
+    img._frameAbort.abort();
+    img._frameAbort = null;
+  }
+  if (img.dataset.objectUrl) {
+    URL.revokeObjectURL(img.dataset.objectUrl);
+    img.dataset.objectUrl = "";
+  }
+  img.removeAttribute("src");
+  img.closest(".cam-preview")?.classList.remove("online");
 }
 
 function mountCamera(wrap, cam, key) {
   if (!wrap) return;
   const img = wrap.querySelector(".cam-feed");
-  if (!cam || !cam.online || !cam.stream) {
-    wrap.classList.remove("online");
-    if (img) {
-      img.dataset.loading = "";
-      img.onload = img.onerror = null;
-      img.removeAttribute("src");
-    }
+  const hint = wrap.querySelector(".cam-offline small");
+  if (hint) {
+    hint.textContent = !cam?.configured ? "请在下方配置视频流地址"
+      : (cam?.source_type === "upload" ? "等待 ESP32 上传最新画面" : "等待摄像头画面");
+  }
+  if (document.hidden || !wrap.isConnected) return;
+  if (!cam || !cam.configured) {
+    wrap.classList.remove("online", "has-last-frame");
+    stopOneCameraFeed(img);
+    return;
+  }
+
+  if (cam.source_type === "upload" && !cam.live) {
+    if (img.dataset.mode !== "upload") stopOneCameraFeed(img);
+    img.dataset.mode = "upload";
+    // 定时 JPEG：保留上一帧；响应头里的在线状态决定是否显示离线遮罩。
+    const generation = (Number(img.dataset.generation) || 0) + 1;
+    img.dataset.generation = String(generation);
+    if (img._frameAbort) img._frameAbort.abort();
+    const controller = new AbortController();
+    img._frameAbort = controller;
+    const url = `${cam.frame_url}?t=${Date.now()}`;
+    fetch(url, {
+      credentials: "same-origin", cache: "no-store", signal: controller.signal,
+    })
+      .then((res) => {
+        if (!res.ok) throw new Error("尚未收到画面");
+        cam.online = res.headers.get("X-Camera-Online") === "1";
+        return res.blob();
+      })
+      .then((blob) => {
+        if (!wrap.isConnected || document.hidden ||
+            Number(img.dataset.generation) !== generation) return;
+        const objectUrl = URL.createObjectURL(blob);
+        img.onload = () => {
+          if (img.dataset.objectUrl) URL.revokeObjectURL(img.dataset.objectUrl);
+          img.dataset.objectUrl = objectUrl;
+          wrap.classList.add("has-last-frame");
+          wrap.classList.toggle("online", cam.online);
+          const statusLabel = wrap.closest(".cam-tile")?.querySelector(".cam-label span");
+          if (statusLabel) statusLabel.textContent = cam.online ? "在线" : "离线";
+        };
+        img.src = objectUrl;
+      })
+      .catch((err) => {
+        if (err.name === "AbortError") return;
+        if (!wrap.isConnected || Number(img.dataset.generation) !== generation) return;
+        wrap.classList.remove("online");
+      });
+    return;
+  }
+
+  if (!cam.online || !cam.stream) {
+    stopOneCameraFeed(img);
     return;
   }
   if (wrap.classList.contains("online") || img.dataset.loading === "1") return;
+  if (img.dataset.mode !== "stream") stopOneCameraFeed(img);
+  img.dataset.mode = "stream";
+  const generation = (Number(img.dataset.generation) || 0) + 1;
+  img.dataset.generation = String(generation);
   img.dataset.loading = "1";
-  const timer = setTimeout(() => {
-    if (!wrap.classList.contains("online")) {
-      img.removeAttribute("src");
-      img.dataset.loading = "";
-    }
+  img._connectTimer = setTimeout(() => {
+    if (Number(img.dataset.generation) !== generation) return;
+    img.removeAttribute("src");
+    img.dataset.loading = "";
+    img._connectTimer = null;
   }, 8000);
   img.onload = () => {
-    clearTimeout(timer);
+    if (Number(img.dataset.generation) !== generation) return;
+    clearTimeout(img._connectTimer);
+    img._connectTimer = null;
     wrap.classList.add("online");
     img.dataset.loading = "";
   };
   img.onerror = () => {
-    clearTimeout(timer);
+    if (Number(img.dataset.generation) !== generation) return;
+    clearTimeout(img._connectTimer);
+    img._connectTimer = null;
     wrap.classList.remove("online");
     img.dataset.loading = "";
-    setTimeout(() => mountCamera(wrap, cam, key), 10000);
+    if (img._retryTimer) clearTimeout(img._retryTimer);
+    img._retryTimer = setTimeout(() => {
+      img._retryTimer = null;
+      if (!document.hidden && wrap.isConnected &&
+          Number(img.dataset.generation) === generation) {
+        mountCamera(wrap, cam, key);
+      }
+    }, 10000);
   };
   img.src = `${cam.stream}?t=${Date.now()}`;
 }
@@ -173,8 +259,7 @@ function mountCamera(wrap, cam, key) {
 function stopCameraFeeds(exceptView) {
   $$(".cam-feed").forEach((img) => {
     if (exceptView && img.closest(`#view-${exceptView}`)) return;
-    img.removeAttribute("src");
-    img.dataset.loading = "";
+    stopOneCameraFeed(img);
   });
 }
 
@@ -668,6 +753,38 @@ async function loadDevices() {
 }
 
 /* ------------------------------ 摄像头 ------------------------------ */
+function renderCameraUploadConfig(cameraId, token = "") {
+  const box = $("cameraUploadBox");
+  const source = $("cameraSource").value;
+  box.hidden = source !== "upload";
+  $("cameraUrlLabel").hidden = source === "upload";
+  $("cameraUrl").disabled = source === "upload";
+  $("cameraRotateBtn").hidden = !cameraId;
+  if (source !== "upload") return;
+  const saved = state.cameraSecrets[cameraId] || token;
+  const tokenLine = saved
+    ? `CAMERA_TOKEN = "${saved}"`
+    : (cameraId ? 'CAMERA_TOKEN = "已保存；如遗失请点下方重置 Token"' : "# 保存摄像头后自动生成");
+  $("cameraUploadConfig").textContent =
+    `SERVER_BASE = "${window.location.origin}"\nCAMERA_ID = ${cameraId || "<保存后生成>"}\n${tokenLine}`;
+}
+
+function fillCameraForm(cam, token = "") {
+  $("cameraId").value = cam?.camera_id || "";
+  $("cameraName").value = cam?.name || "";
+  $("cameraSource").value = cam?.source_type || "stream";
+  $("cameraUrl").value = cam?.stream_url || "";
+  $("cameraRes").value = cam?.resolution || "";
+  if (cam?.camera_id && token) state.cameraSecrets[cam.camera_id] = token;
+  renderCameraUploadConfig(cam?.camera_id, token);
+}
+
+function resetCameraForm() {
+  fillCameraForm(null);
+  $("cameraPick").value = "";
+  $("cameraMsg").textContent = "";
+}
+
 async function loadCameraView() {
   const [cams, records] = await Promise.all([
     api(`/api/cameras?farm_id=${state.farmId}`),
@@ -677,8 +794,9 @@ async function loadCameraView() {
   const pick = $("cameraPick");
   const selected = pick.value;
   pick.innerHTML = '<option value="">＋ 新建摄像头</option>' + cams.map((c) =>
-    `<option value="${c.camera_id}">${esc(c.name)}（${esc(c.stream_url || "未配置")}）</option>`).join("");
+    `<option value="${c.camera_id}">${esc(c.name)}（${c.source_type === "upload" ? "ESP32 直传" : esc(c.stream_url || "未配置")}）</option>`).join("");
   pick.value = cams.some((c) => String(c.camera_id) === selected) ? selected : "";
+  $$("#manageCameraGrid .cam-feed").forEach(stopOneCameraFeed);
   $("manageCameraGrid").innerHTML = cams.map((cam) => `
     <div class="cam-tile" data-id="${cam.camera_id}">
       <div class="cam-preview">${cameraFeedHtml(cam, `cam-${cam.camera_id}`)}</div>
@@ -690,7 +808,7 @@ async function loadCameraView() {
   });
   $("cameraTable").innerHTML = cams.map((cam) => `
     <tr data-id="${cam.camera_id}">
-      <td>${esc(cam.name)}</td><td>${esc(cam.stream_url || "--")}</td><td>${esc(cam.resolution || "")}</td>
+      <td>${esc(cam.name)}</td><td>${cam.source_type === "upload" ? "ESP32 主动上传 JPEG" : esc(cam.stream_url || "--")}</td><td>${esc(cam.resolution || "")}</td>
       <td>${cam.online ? statusBadge(true) : (cam.configured ? statusBadge(false) : '<span class="status-badge pending">未配置</span>')}</td>
       <td>
         <button class="mini-btn cam-edit" type="button">编辑</button>
@@ -702,10 +820,7 @@ async function loadCameraView() {
     const id = Number(btn.closest("tr").dataset.id);
     const cam = cams.find((c) => c.camera_id === id);
     $("cameraPick").value = String(cam.camera_id);
-    $("cameraId").value = cam.camera_id;
-    $("cameraName").value = cam.name;
-    $("cameraUrl").value = cam.stream_url || "";
-    $("cameraRes").value = cam.resolution || "";
+    fillCameraForm(cam);
     window.scrollTo({ top: 0, behavior: "smooth" });
   }));
   $$(".cam-shot").forEach((btn) => btn.addEventListener("click", () => snapshotCamera(btn.closest("tr").dataset.id)));
@@ -953,6 +1068,7 @@ function bindEvents() {
   $$(".quick-btn").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
   $("refreshBtn").addEventListener("click", () => switchView(state.view));
   $("farmSelect").addEventListener("change", (e) => {
+    stopCameraFeeds();
     state.farmId = Number(e.target.value);
     switchView(state.view);
   });
@@ -1007,15 +1123,22 @@ function bindEvents() {
 
   $("cameraPick").addEventListener("change", () => {
     const cam = state.cameras.find((c) => c.camera_id === Number($("cameraPick").value));
-    if (cam) {
-      $("cameraId").value = cam.camera_id;
-      $("cameraName").value = cam.name;
-      $("cameraUrl").value = cam.stream_url || "";
-      $("cameraRes").value = cam.resolution || "";
-    } else {
-      $("cameraId").value = ""; $("cameraName").value = ""; $("cameraUrl").value = ""; $("cameraRes").value = "";
-    }
+    if (cam) fillCameraForm(cam);
+    else resetCameraForm();
     $("cameraMsg").textContent = "";
+  });
+  $("cameraSource").addEventListener("change", () => {
+    renderCameraUploadConfig(Number($("cameraId").value) || 0);
+  });
+  $("cameraRotateBtn").addEventListener("click", async () => {
+    const id = Number($("cameraId").value);
+    if (!id || !confirm("重置后旧 Token 立即失效，确定继续？")) return;
+    try {
+      const result = await api(`/api/cameras/${id}/rotate-token`, { method: "POST" });
+      state.cameraSecrets[id] = result.upload_token;
+      renderCameraUploadConfig(id, result.upload_token);
+      $("cameraMsg").textContent = "Token 已重置，请同步更新 ESP32 固件配置";
+    } catch (err) { $("cameraMsg").textContent = err.message; }
   });
 
   $("cameraForm").addEventListener("submit", async (e) => {
@@ -1023,30 +1146,36 @@ function bindEvents() {
     const msg = $("cameraMsg");
     msg.textContent = "";
     const id = $("cameraId").value;
+    const sourceType = $("cameraSource").value;
     const payload = {
       name: $("cameraName").value.trim(),
-      stream_url: $("cameraUrl").value.trim(),
+      source_type: sourceType,
+      stream_url: sourceType === "upload" ? "" : $("cameraUrl").value.trim(),
       resolution: $("cameraRes").value.trim() || undefined,
       farm_id: state.farmId,
     };
     try {
-      if (id) await api(`/api/cameras/${id}`, {
-        method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
-      });
-      else await api("/api/cameras", {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
-      });
-      msg.textContent = "摄像头已保存";
-      $("cameraId").value = ""; $("cameraName").value = ""; $("cameraUrl").value = ""; $("cameraRes").value = "";
-      $("cameraPick").value = "";
+      const result = id
+        ? await api(`/api/cameras/${id}`, {
+          method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+        })
+        : await api("/api/cameras", {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+        });
+      const cameraId = result.camera_id || Number(id);
+      if (result.upload_token) state.cameraSecrets[cameraId] = result.upload_token;
+      msg.textContent = result.upload_token
+        ? "直传摄像头已创建；请立即复制下方 Token 到 ESP32（关闭页面后无法再次查看）"
+        : "摄像头已保存";
       await loadCameraView();
+      const cam = state.cameras.find((c) => c.camera_id === cameraId);
+      if (cam) {
+        $("cameraPick").value = String(cameraId);
+        fillCameraForm(cam, result.upload_token || "");
+      }
     } catch (err) { msg.textContent = err.message; }
   });
-  $("cameraResetBtn").addEventListener("click", () => {
-    $("cameraId").value = ""; $("cameraName").value = ""; $("cameraUrl").value = ""; $("cameraRes").value = "";
-    $("cameraPick").value = "";
-    $("cameraMsg").textContent = "";
-  });
+  $("cameraResetBtn").addEventListener("click", resetCameraForm);
 
   $("irrigationForm").addEventListener("submit", async (e) => {
     e.preventDefault();
@@ -1140,8 +1269,25 @@ async function init() {
   await loadOverview();
   await loadOverviewNodesFallback();
   state.timer = setInterval(() => {
-    if (!document.hidden && state.view === "overview") loadOverview().catch(() => {});
+    if (document.hidden) return;
+    if (state.view === "overview") loadOverview().catch(() => {});
+    if (state.view === "camera") {
+      state.cameras.filter((cam) => cam.source_type === "upload" && !cam.live).forEach((cam) => {
+        const wrap = document.querySelector(`.cam-tile[data-id="${cam.camera_id}"] .cam-preview`);
+        if (wrap) mountCamera(wrap, cam, `cam-${cam.camera_id}`);
+      });
+    }
   }, 5000);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) {
+      stopCameraFeeds();
+    } else if (state.view === "overview") {
+      loadOverview().catch(() => {});
+    } else if (state.view === "camera") {
+      loadCameraView().catch(() => {});
+    }
+  });
+  window.addEventListener("pagehide", () => stopCameraFeeds());
 }
 
 init().catch((err) => {

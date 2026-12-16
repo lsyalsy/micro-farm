@@ -53,6 +53,15 @@ select.select{min-width:150px}
 input:focus,select:focus,textarea:focus{border-color:var(--teal)}
 label{display:grid;gap:6px;font-size:12px;color:var(--muted)}
 .form-msg{grid-column:1/-1;min-height:18px;margin:0;color:var(--orange);font-size:12.5px}
+.upload-config{grid-column:1/-1;padding:12px;border:1px solid rgba(43,227,209,.22);border-radius:9px;background:rgba(43,227,209,.045)}
+.upload-config[hidden],.form-grid [hidden]{display:none!important}
+.upload-config p{display:flex;flex-direction:column;gap:5px;margin:0 0 9px;font-size:12px;color:var(--text)}
+.upload-config p span{color:var(--muted);font-size:11px}
+.upload-config pre{margin:0 0 10px;padding:10px;overflow:auto;border-radius:7px;background:#020f11;color:#9ff5e5;font:11px/1.65 Consolas,"Courier New",monospace;white-space:pre-wrap;word-break:break-all;user-select:all}
+.cam-preview.has-last-frame .cam-offline{background-image:none;background:transparent;filter:none;opacity:1;pointer-events:none}
+.cam-preview.has-last-frame:not(.online) .cam-feed{opacity:.42;filter:grayscale(1) brightness(.55)}
+.cam-preview.has-last-frame.online .cam-offline{opacity:0}
+.cam-preview.has-last-frame.online .cam-feed{opacity:1;filter:none}
 .toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;margin-bottom:14px}
 
 /* ---------------- 登录 ---------------- */

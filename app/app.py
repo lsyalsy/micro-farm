@@ -13,6 +13,8 @@
 from __future__ import annotations
 
 import csv
+import hashlib
+import hmac
 import io
 import math
 import os
@@ -39,6 +41,7 @@ from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
 import db as dbx
+from camera_live import broker as camera_broker
 
 BASE_DIR = Path(__file__).resolve().parent
 UPLOAD_DIR = BASE_DIR / "uploads"
@@ -68,6 +71,48 @@ def parse_dt(value) -> datetime:
     if isinstance(value, datetime):
         return value
     return datetime.fromisoformat(value)
+
+
+class CameraStreamLimiter:
+    """非阻塞视频流名额，避免多路长连接耗尽 Gunicorn 工作线程。"""
+
+    def __init__(self, max_total: int, max_per_camera: int):
+        self.max_total = max(1, max_total)
+        self.max_per_camera = max(1, max_per_camera)
+        self._lock = threading.Lock()
+        self._active = 0
+        self._lease_seq = 0
+        self._leases: dict[int, int] = {}
+        self._by_camera: dict[int, int] = {}
+
+    def acquire(self, camera_id: int) -> int | None:
+        with self._lock:
+            used = self._by_camera.get(camera_id, 0)
+            if self._active >= self.max_total or used >= self.max_per_camera:
+                return None
+            self._active += 1
+            self._lease_seq += 1
+            self._leases[self._lease_seq] = camera_id
+            self._by_camera[camera_id] = used + 1
+            return self._lease_seq
+
+    def release(self, lease: int) -> None:
+        with self._lock:
+            camera_id = self._leases.pop(lease, None)
+            if camera_id is None:
+                return
+            used = self._by_camera.get(camera_id, 0)
+            self._active = max(0, self._active - 1)
+            if used <= 1:
+                self._by_camera.pop(camera_id, None)
+            else:
+                self._by_camera[camera_id] = used - 1
+
+    @property
+    def active(self) -> int:
+        with self._lock:
+            return self._active
+
 
 ROLE_PERMISSIONS = {
     "ADMIN": {"*"},
@@ -116,11 +161,20 @@ def create_app(config: dict | None = None) -> Flask:
         JSON_AS_ASCII=False,
         CAMERA_STREAM_URL=os.environ.get("CAMERA_STREAM_URL", "http://192.168.43.10/stream"),
         CAMERA_PROBE_TIMEOUT=0.8,
+        CAMERA_FRAME_MAX_BYTES=int(os.environ.get("CAMERA_FRAME_MAX_BYTES", str(2 * 1024 * 1024))),
+        CAMERA_UPLOAD_FRESH_SECONDS=int(os.environ.get("CAMERA_UPLOAD_FRESH_SECONDS", "45")),
+        CAMERA_STREAM_MAX_TOTAL=int(os.environ.get("CAMERA_STREAM_MAX_TOTAL", "16")),
+        CAMERA_STREAM_MAX_PER_CAMERA=int(os.environ.get("CAMERA_STREAM_MAX_PER_CAMERA", "4")),
+        CAMERA_SNAPSHOT_MAX_FAILURES=int(os.environ.get("CAMERA_SNAPSHOT_MAX_FAILURES", "1")),
         PERMANENT_SESSION_LIFETIME=timedelta(hours=2),
     )
     if config:
         app.config.update(config)
     app.json = MicroFarmJSONProvider(app)
+    app.camera_stream_limiter = CameraStreamLimiter(
+        app.config["CAMERA_STREAM_MAX_TOTAL"],
+        app.config["CAMERA_STREAM_MAX_PER_CAMERA"],
+    )
 
     def static_url(filename: str) -> str:
         """静态资源 URL 附带文件修改时间，避免浏览器缓存旧版 JS/CSS。"""
@@ -384,11 +438,37 @@ def probe_camera(stream_url: str, timeout: float = 0.8) -> bool:
         return False
 
 
+def ensure_camera_upload_columns(con: dbx.Connection, backend: str) -> None:
+    """为已有 camera 表追加直传模式字段；新库已由 schema 建好。"""
+    definitions = {
+        "source_type": "TEXT NOT NULL DEFAULT 'stream'",
+        "device_token_hash": "TEXT",
+        "last_frame_at": "TEXT",
+    }
+    if backend == dbx.BACKEND_SQLITE:
+        existing = {row[1] for row in con.execute("PRAGMA table_info(camera)").fetchall()}
+    else:
+        rows = con.execute(
+            "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS "
+            "WHERE TABLE_SCHEMA='dbo' AND TABLE_NAME='camera'").fetchall()
+        existing = {row[0] for row in rows}
+        definitions = {
+            "source_type": "NVARCHAR(16) NOT NULL CONSTRAINT DF_camera_source_type DEFAULT N'stream'",
+            "device_token_hash": "NVARCHAR(64) NULL",
+            "last_frame_at": "DATETIME2(0) NULL",
+        }
+    for name, declaration in definitions.items():
+        if name not in existing:
+            con.execute(f"ALTER TABLE camera ADD {name} {declaration}")
+
+
 def init_db(config: dict, camera_url: str | None = None) -> None:
     """建库建表；空库时写入演示数据。迁移后已有数据则跳过种子。"""
     dbx.ensure_schema(config)
     con = dbx.connect(config)
     try:
+        ensure_camera_upload_columns(
+            con, str(config.get("DB_BACKEND", dbx.BACKEND_SQLSERVER)).lower())
         # 用户
         if con.execute("SELECT COUNT(*) FROM sys_user").fetchone()[0] == 0:
             users = [
@@ -685,7 +765,8 @@ def build_daily_report(farm_id: int, day: str) -> dict:
 
 def snapshot_all_cameras(app) -> int:
     """给所有已配置摄像头各抓一帧，写入视频记录。返回成功张数。"""
-    rows = query("SELECT * FROM camera WHERE stream_url IS NOT NULL AND stream_url <> ''")
+    rows = query("SELECT * FROM camera WHERE (stream_url IS NOT NULL AND stream_url <> '') "
+                 "OR source_type='upload'")
     n = 0
     for cam in rows:
         try:
@@ -841,8 +922,84 @@ def clear_login_failures(username: str) -> None:
     LOGIN_FAILURES.pop(username, None)
 
 
+def camera_source_type(camera: dbx.Row) -> str:
+    try:
+        return "upload" if camera["source_type"] == "upload" else "stream"
+    except (KeyError, IndexError):
+        return "stream"
+
+
+def camera_token_hash(token: str) -> str:
+    return hashlib.sha256(token.encode("utf-8")).hexdigest()
+
+
+def new_camera_token() -> str:
+    return "mfc_" + secrets.token_urlsafe(24)
+
+
+def latest_camera_frame_path(camera_id: int) -> Path:
+    return Path(current_app.config["UPLOAD_DIR"]) / f"camera_{camera_id}_latest.jpg"
+
+
+def save_latest_camera_frame(camera_id: int, data: bytes) -> None:
+    path = latest_camera_frame_path(camera_id)
+    tmp_path = path.with_name(f".{path.name}.{uuid.uuid4().hex}.tmp")
+    try:
+        tmp_path.write_bytes(data)
+        os.replace(tmp_path, path)
+    finally:
+        try:
+            tmp_path.unlink(missing_ok=True)
+        except OSError:
+            pass
+
+
+def camera_frame_age(camera: dbx.Row) -> float | None:
+    raw = camera["last_frame_at"]
+    if not raw:
+        return None
+    try:
+        return (datetime.now() - parse_dt(raw)).total_seconds()
+    except (TypeError, ValueError):
+        return None
+
+
+def camera_frame_fresh(camera: dbx.Row) -> bool:
+    if camera_live_active(camera["camera_id"]):
+        return True
+    age = camera_frame_age(camera)
+    if age is None:
+        return False
+    # 服务器接收时写入时间；容忍最多 5 分钟的时钟回拨异常。
+    return -300 <= age <= float(current_app.config["CAMERA_UPLOAD_FRESH_SECONDS"])
+
+
+def async_live_statuses() -> dict[int, dict]:
+    """读取独立直播服务状态；失败时返回空字典并回退到旧帧经纪。"""
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8101/status", timeout=0.35) as resp:
+            payload = json.loads(resp.read().decode("utf-8"))
+        return {int(item["camera_id"]): item for item in payload.get("data", [])}
+    except Exception:
+        return {}
+
+
+def camera_live_active(camera_id: int, async_status: dict | None = None) -> bool:
+    if async_status is not None:
+        return bool(async_status.get("live"))
+    status = camera_broker.publisher_status(camera_id)
+    last = status.get("last_frame_at")
+    if not last or time.time() - float(last) > 8:
+        return False
+    disconnected = float(status.get("disconnected_at") or 0)
+    return disconnected < float(last)
+
+
 def refresh_camera_status(camera: dbx.Row) -> int:
-    if not camera["stream_url"]:
+    source_type = camera_source_type(camera)
+    if source_type == "upload":
+        status = 1 if camera_frame_fresh(camera) else 0
+    elif not camera["stream_url"]:
         status = 2
     else:
         status = 1 if probe_camera(camera["stream_url"]) else 0
@@ -851,8 +1008,22 @@ def refresh_camera_status(camera: dbx.Row) -> int:
     return status
 
 
-def camera_payload(camera: dbx.Row, include_url: bool = False) -> dict:
-    status = refresh_camera_status(camera)
+def camera_payload(camera: dbx.Row, include_url: bool = False,
+                   async_status: dict | None = None) -> dict:
+    source_type = camera_source_type(camera)
+    is_upload = source_type == "upload"
+    if is_upload and async_status:
+        live = camera_live_active(camera["camera_id"], async_status)
+        if live and camera["status"] != 1:
+            execute("UPDATE camera SET status=1 WHERE camera_id=?", (camera["camera_id"],))
+        status = 1 if live else refresh_camera_status(camera)
+    else:
+        status = refresh_camera_status(camera)
+        live = is_upload and camera_live_active(camera["camera_id"])
+    configured = bool(camera["device_token_hash"]) if is_upload else bool(camera["stream_url"])
+    last_frame_at = camera["last_frame_at"] if is_upload else None
+    if isinstance(last_frame_at, datetime):
+        last_frame_at = last_frame_at.strftime("%Y-%m-%d %H:%M:%S")
     data = {
         "camera_id": camera["camera_id"],
         "farm_id": camera["farm_id"],
@@ -860,18 +1031,38 @@ def camera_payload(camera: dbx.Row, include_url: bool = False) -> dict:
         "resolution": camera["resolution"],
         "status": status,
         "online": status == 1,
-        "configured": bool(camera["stream_url"]),
-        "stream": f"/api/cameras/{camera['camera_id']}/stream" if camera["stream_url"] else None,
+        "configured": configured,
+        "source_type": source_type,
+        "live": live,
+        "stream": (f"/live/stream/{camera['camera_id']}" if is_upload
+                    else f"/api/cameras/{camera['camera_id']}/stream")
+        if ((camera["stream_url"] and not is_upload) or live) else None,
+        "frame_url": f"/api/cameras/{camera['camera_id']}/latest-frame" if is_upload else None,
+        "last_frame_at": last_frame_at,
+        "publisher": {
+            key: camera_broker.publisher_status(camera["camera_id"]).get(key)
+            for key in ("frames", "bytes", "viewers", "connected_at")
+        } if live else None,
         "snapshot": f"/api/cameras/{camera['camera_id']}/snapshot",
     }
     if include_url:
-        data["stream_url"] = camera["stream_url"]
+        data["stream_url"] = camera["stream_url"] if not is_upload else ""
         data["ip"] = camera["ip"]
+        data["upload_path"] = f"/api/device/cameras/{camera['camera_id']}/frame" if is_upload else None
     return data
 
 
 def fetch_camera_image(camera: dbx.Row, timeout: float = 6) -> tuple[bytes, str]:
-    """从 ESP32 的 /capture 拉取一张 JPEG。"""
+    """普通摄像头从 /capture 拉取；直传摄像头读取最近一帧。"""
+    if camera_source_type(camera) == "upload":
+        if not camera_frame_fresh(camera):
+            raise ValueError("摄像头最近未上传新画面")
+        path = latest_camera_frame_path(camera["camera_id"])
+        try:
+            data = path.read_bytes()
+        except OSError as exc:
+            raise ValueError("服务器还没有收到摄像头画面") from exc
+        return data, "image/jpeg"
     if not camera["stream_url"]:
         raise ValueError("摄像头未配置")
     url = camera_capture_url(camera["stream_url"])
@@ -886,17 +1077,26 @@ def fetch_camera_image(camera: dbx.Row, timeout: float = 6) -> tuple[bytes, str]
     return data, ctype
 
 
-def snapshot_mjpeg_frames(camera: dbx.Row, interval: float = 1.0):
-    """81 端口流不可用时，用 80 端口抓拍拼成低频 MJPEG 保底画面。"""
+def snapshot_mjpeg_frames(camera: dbx.Row, interval: float = 1.0, max_failures: int = 1,
+                          initial_data: bytes | None = None):
+    """80 端口抓拍保底；连续失败即结束，禁止离线摄像头无限占用线程。"""
     boundary = "microfarmframe"
-    while True:
-        try:
-            data, _ = fetch_camera_image(camera, timeout=6)
-        except Exception:
-            time.sleep(2)
-            continue
+    failures = 0
+    data = initial_data
+    while failures < max(1, max_failures):
+        if data is None:
+            try:
+                data, _ = fetch_camera_image(camera, timeout=4)
+                failures = 0
+            except Exception:
+                failures += 1
+                if failures >= max(1, max_failures):
+                    break
+                time.sleep(1)
+                continue
         yield (f"--{boundary}\r\nContent-Type: image/jpeg\r\n"
                f"Content-Length: {len(data)}\r\n\r\n").encode() + data + b"\r\n"
+        data = None
         time.sleep(interval)
 
 
@@ -1411,17 +1611,29 @@ def register_routes(app: Flask):
 
     @app.get("/api/screen/dashboard")
     def api_screen_dashboard():
-        farm_id = request.args.get("farm_id", 1, type=int)
-        farm = query_one("SELECT farm_id, name FROM farm WHERE farm_id=? AND status=1", (farm_id,))
-        if not farm:
-            return fail(40401, "微农园不存在", 404)
+        # 大屏默认使用统一数据视图；管理端显式传 farm_id 时仍按农园查询。
+        raw_farm_id = request.args.get("farm_id")
+        farm_id = request.args.get("farm_id", type=int)
+        if raw_farm_id is not None and farm_id is None:
+            return fail(42201, "farm_id 必须为整数", 422)
+        farm = None
+        if farm_id is not None:
+            farm = query_one("SELECT farm_id, name FROM farm WHERE farm_id=? AND status=1", (farm_id,))
+            if not farm:
+                return fail(40401, "微农园不存在", 404)
+            farm_scope = " AND farm_id=?"
+            farm_args = (farm_id,)
+        else:
+            farm_scope = " AND farm_id IN (SELECT farm_id FROM farm WHERE status=1 AND is_public=1)"
+            farm_args = ()
         mark_stale_devices_offline()
         cutoff = fresh_cutoff()
         fresh_count = query_one(
-            "SELECT COUNT(*) AS c FROM reading WHERE farm_id=? AND quality<>2 AND ts>=?",
-            (farm_id, cutoff))["c"]
+            "SELECT COUNT(*) AS c FROM reading WHERE quality<>2 AND ts>=?" + farm_scope,
+            (cutoff, *farm_args))["c"]
         fresh = fresh_count > 0
-        last_row = query_one("SELECT MAX(ts) AS ts FROM reading WHERE farm_id=?", (farm_id,))
+        last_row = query_one(
+            "SELECT MAX(ts) AS ts FROM reading WHERE 1=1" + farm_scope, farm_args)
         last_data_at = last_row["ts"] if last_row else None
         latest = {}
         for metric, (name, default_unit) in SCREEN_METRICS.items():
@@ -1429,8 +1641,8 @@ def register_routes(app: Flask):
             if fresh:
                 row = query_one(
                     "SELECT r.value, r.ts, s.unit FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                    "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? ORDER BY r.ts DESC LIMIT 1",
-                    (farm_id, metric, cutoff))
+                    "WHERE s.measure_type=? AND r.ts>=?" + farm_scope + " ORDER BY r.ts DESC LIMIT 1",
+                    (metric, cutoff, *farm_args))
             latest[metric] = {
                 "name": name,
                 "value": round(row["value"], 2) if row else None,
@@ -1443,19 +1655,20 @@ def register_routes(app: Flask):
             if fresh:
                 rows = query(
                     "SELECT r.ts, r.value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                    "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? "
-                    "AND r.ts >= datetime('now','localtime','-65 minutes') ORDER BY r.ts",
-                    (farm_id, metric, cutoff))
+                    "WHERE s.measure_type=? AND r.ts>=? "
+                    "AND r.ts >= datetime('now','localtime','-65 minutes')" + farm_scope +
+                    " ORDER BY r.ts",
+                    (metric, cutoff, *farm_args))
             trends[metric] = [{"ts": r["ts"], "value": round(r["value"], 2)} for r in rows]
-        # 小时降雨按整点聚合（同一小时内多条采样取平均），避免模拟节点高频上报把柱子刷成分钟级
+        # 小时降雨按整点聚合（同一小时内多条采样取平均），避免高频上报把柱子刷成分钟级
         rain = []
         if fresh:
             rain_rows = query(
                 "SELECT substr(r.ts,1,13) AS hour, ROUND(AVG(r.value),2) AS value "
                 "FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' "
-                "AND r.ts >= datetime('now','localtime','-24 hours') "
-                "GROUP BY substr(r.ts,1,13) ORDER BY hour", (farm_id,))
+                "WHERE s.measure_type='rainfall_hourly' "
+                "AND r.ts >= datetime('now','localtime','-24 hours')" + farm_scope +
+                " GROUP BY substr(r.ts,1,13) ORDER BY hour", farm_args)
             rain = [{"ts": f"{r['hour']}:00:00", "value": r["value"]} for r in rain_rows]
         today = datetime.now().strftime("%Y-%m-%d")
         avg_temp = None
@@ -1464,46 +1677,48 @@ def register_routes(app: Flask):
         if fresh:
             avg_temp = query_one(
                 "SELECT ROUND(AVG(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE r.farm_id=? AND s.measure_type='air_temperature' "
-                "AND r.ts >= datetime('now','localtime','-60 minutes')", (farm_id,))["v"]
+                "WHERE s.measure_type='air_temperature' "
+                "AND r.ts >= datetime('now','localtime','-60 minutes')" + farm_scope,
+                farm_args)["v"]
             avg_humi = query_one(
                 "SELECT ROUND(AVG(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE r.farm_id=? AND s.measure_type='air_humidity' "
-                "AND r.ts >= datetime('now','localtime','-60 minutes')", (farm_id,))["v"]
+                "WHERE s.measure_type='air_humidity' "
+                "AND r.ts >= datetime('now','localtime','-60 minutes')" + farm_scope,
+                farm_args)["v"]
             # 近 24 小时降雨量 = 各小时平均降雨量的总和，而不是把所有高频采样值直接相加
             rain_total = query_one(
                 "SELECT ROUND(COALESCE(SUM(h.v),0),1) AS v FROM ("
                 "SELECT AVG(r.value) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' "
-                "AND r.ts >= datetime('now','localtime','-24 hours') "
-                "GROUP BY substr(r.ts,1,13)) h", (farm_id,))["v"] or 0
-        online = query_one("SELECT COUNT(*) AS c FROM sensor_node WHERE status=1 AND farm_id=?",
-                           (farm_id,))["c"]
+                "WHERE s.measure_type='rainfall_hourly' "
+                "AND r.ts >= datetime('now','localtime','-24 hours')" + farm_scope +
+                " GROUP BY substr(r.ts,1,13)) h", farm_args)["v"] or 0
+        online = query_one(
+            "SELECT COUNT(*) AS c FROM sensor_node WHERE status=1" + farm_scope, farm_args)["c"]
         alarms_today = query_one(
-            "SELECT COUNT(*) AS c FROM alarm WHERE status=0 AND farm_id=? AND date(created_at)=?",
-            (farm_id, today))["c"]
+            "SELECT COUNT(*) AS c FROM alarm WHERE status=0 AND date(created_at)=?" + farm_scope,
+            (today, *farm_args))["c"]
         device_row = query_one(
             "SELECT node_sn AS device_id, node_sn AS name, location, status, last_heartbeat AS last_seen "
-            "FROM sensor_node WHERE farm_id=? ORDER BY CASE WHEN status=1 THEN 0 ELSE 1 END, node_id LIMIT 1",
-            (farm_id,))
+            "FROM sensor_node WHERE 1=1" + farm_scope +
+            " ORDER BY CASE WHEN status=1 THEN 0 ELSE 1 END, node_id LIMIT 1", farm_args)
         device = None
         if device_row:
             device = dict(device_row)
             device["status"] = "online" if device["status"] == 1 else "offline"
         alert_rows = query(
             "SELECT alarm_id, level, message, created_at, status FROM alarm "
-            "WHERE status=0 AND farm_id=? ORDER BY created_at DESC LIMIT 5", (farm_id,))
+            "WHERE status=0" + farm_scope + " ORDER BY created_at DESC LIMIT 5", farm_args)
         alerts = [{"id": a["alarm_id"], "level": "info" if a["level"] == 1 else "warning",
                    "message": a["message"], "created_at": a["created_at"], "resolved": a["status"] != 0}
                   for a in alert_rows]
-        cam_total = query_one("SELECT COUNT(*) AS c FROM camera WHERE farm_id=?", (farm_id,))["c"]
-        cam_online = query_one("SELECT COUNT(*) AS c FROM camera WHERE status=1 AND farm_id=?",
-                               (farm_id,))["c"]
+        cam_total = query_one("SELECT COUNT(*) AS c FROM camera WHERE 1=1" + farm_scope, farm_args)["c"]
+        cam_online = query_one(
+            "SELECT COUNT(*) AS c FROM camera WHERE status=1" + farm_scope, farm_args)["c"]
         return jsonify({
             "code": 0,
             "fresh": fresh,
             "last_data_at": last_data_at,
-            "farm": {"farm_id": farm["farm_id"], "name": farm["name"]},
+            "farm": {"farm_id": farm_id or 0, "name": farm["name"] if farm else "微农园"},
             "summary": {"avg_temperature": avg_temp, "avg_humidity": avg_humi,
                         "online_devices": online, "rain_today": rain_total, "alarms_today": alarms_today},
             "latest": latest,
@@ -1515,10 +1730,10 @@ def register_routes(app: Flask):
             "alerts": alerts,
             "cameras": {"total": cam_total, "online": cam_online},
             "system": {
-                "stack": "设备端 MicroPython / 电脑端 Python；服务端 Flask + SQLite + gunicorn + nginx；前端原生 JS + Canvas",
-                "link": "传感器/模拟器 → HTTP 遥测与心跳 → Flask 入库；执行器轮询指令并 ACK；摄像头 → 电脑统一视频服务 → frp 隧道 → Flask 拉流 → 浏览器",
-                "period": "电脑模拟：遥测 10s、心跳 30s、指令轮询 5s；ESP32：60s / 30s / 8s；大屏 3s 刷新",
-                "video": f"{cam_total} 路视频配置，当前在线 {cam_online} 路；MJPEG 经 frp 映射到服务器本机",
+                "stack": "采集终端通过统一 HTTP 协议接入；服务端 Flask + SQLite + gunicorn + nginx；前端原生 JS + Canvas",
+                "link": "采集终端 → HTTP 遥测与心跳 → Flask 入库；执行器轮询指令并 ACK；视频经流媒体服务/frp 或定时图片上传接入",
+                "period": "遥测与心跳按终端配置周期上报，指令定时轮询；大屏 3 秒刷新，图片画面约 5 秒更新",
+                "video": f"{cam_total} 路视频配置，当前在线 {cam_online} 路；支持 MJPEG 与定时图片画面",
                 "deploy": "香港 ECS · systemd 守护 · nginx 80 端口 · frps 7000；SQLite 数据文件与 uploads 持久化",
             },
             "server_time": now_iso(),
@@ -1531,10 +1746,19 @@ def register_routes(app: Flask):
 
     @app.get("/api/cameras")
     def api_cameras():
-        farm_id = request.args.get("farm_id", 1, type=int)
-        rows = query("SELECT * FROM camera WHERE farm_id=? ORDER BY camera_id", (farm_id,))
+        raw_farm_id = request.args.get("farm_id")
+        farm_id = request.args.get("farm_id", type=int)
+        if raw_farm_id is not None and farm_id is None:
+            return fail(42201, "farm_id 必须为整数", 422)
+        if farm_id is None:
+            rows = query(
+                "SELECT * FROM camera WHERE farm_id IN "
+                "(SELECT farm_id FROM farm WHERE status=1 AND is_public=1) ORDER BY camera_id")
+        else:
+            rows = query("SELECT * FROM camera WHERE farm_id=? ORDER BY camera_id", (farm_id,))
         include_url = bool(session.get("user_id")) and has_permission("video:view")
-        return ok([camera_payload(c, include_url) for c in rows])
+        live_statuses = async_live_statuses()
+        return ok([camera_payload(c, include_url, live_statuses.get(c["camera_id"])) for c in rows])
 
     @app.get("/api/cameras/<int:camera_id>")
     def api_camera_detail(camera_id):
@@ -1542,24 +1766,271 @@ def register_routes(app: Flask):
         if not camera:
             return fail(40401, "摄像头不存在", 404)
         include_url = bool(session.get("user_id")) and has_permission("video:view")
-        return ok(camera_payload(camera, include_url))
+        statuses = async_live_statuses()
+        return ok(camera_payload(camera, include_url, statuses.get(camera_id)))
+
+    @app.get("/api/cameras/<int:camera_id>/latest-frame")
+    def api_camera_latest_frame(camera_id):
+        camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
+        if not camera or camera_source_type(camera) != "upload":
+            return fail(40401, "直传摄像头不存在", 404)
+        try:
+            data = latest_camera_frame_path(camera_id).read_bytes()
+        except OSError:
+            return fail(40404, "尚未收到摄像头画面", 404)
+        resp = Response(data, content_type="image/jpeg")
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        resp.headers["Content-Length"] = str(len(data))
+        resp.headers["X-Camera-Online"] = "1" if camera_frame_fresh(camera) else "0"
+        resp.headers["X-Frame-At"] = str(camera["last_frame_at"] or "")
+        return resp
+
+    @app.post("/api/device/cameras/<int:camera_id>/frame")
+    def api_device_camera_frame(camera_id):
+        camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
+        if not camera or camera_source_type(camera) != "upload" or not camera["device_token_hash"]:
+            return fail(40401, "直传摄像头不存在或未启用", 404)
+        auth = request.headers.get("Authorization", "")
+        if auth.lower().startswith("bearer "):
+            token = auth[7:].strip()
+        else:
+            token = request.headers.get("X-Camera-Token", "").strip()
+        expected = camera["device_token_hash"] or ""
+        if not token or not hmac.compare_digest(
+                camera_token_hash(token), expected):
+            return fail(40103, "摄像头 Token 无效", 401)
+        max_bytes = int(current_app.config["CAMERA_FRAME_MAX_BYTES"])
+        if request.content_length is not None and request.content_length > max_bytes:
+            return fail(41301, f"图像超过 {max_bytes} 字节", 413)
+        data = request.get_data(cache=False)
+        if not data:
+            return fail(42201, "请求体为空，请直接发送 JPEG 原始字节", 422)
+        if len(data) > max_bytes:
+            return fail(41301, f"图像超过 {max_bytes} 字节", 413)
+        if not data.startswith(b"\xff\xd8\xff"):
+            return fail(42201, "仅支持 JPEG 图像（文件头应为 FFD8FF）", 422)
+
+        live_mode = request.args.get("live") == "1"
+        if live_mode:
+            frame = camera_broker.publish(camera_id, data)
+            camera_broker.mark_publisher(camera_id, request.remote_addr or "")
+            if camera_broker.should_persist(camera_id, 5.0):
+                try:
+                    save_latest_camera_frame(camera_id, data)
+                except Exception:
+                    pass
+            # 心跳由 /api/cameras 读取时按内存帧判断，无需每帧写 SQLite。
+            return ok({"camera_id": camera_id, "bytes": len(data),
+                       "sequence": frame.sequence, "live": True})
+        try:
+            save_latest_camera_frame(camera_id, data)
+        except OSError as exc:
+            return fail(50001, f"保存图像失败：{exc}", 500)
+        ts = now_iso()
+        execute("UPDATE camera SET last_frame_at=?, status=1 WHERE camera_id=?", (ts, camera_id))
+        return ok({"camera_id": camera_id, "bytes": len(data), "received_at": ts})
+
+    def authenticate_camera_device(camera: dbx.Row) -> bool:
+        auth = request.headers.get("Authorization", "")
+        token = auth[7:].strip() if auth.lower().startswith("bearer ") else \
+            request.headers.get("X-Camera-Token", "").strip()
+        expected = camera["device_token_hash"] or ""
+        return bool(token and expected and hmac.compare_digest(
+            camera_token_hash(token), expected))
+
+    @app.post("/api/device/cameras/<int:camera_id>/batch")
+    def api_device_camera_batch(camera_id):
+        """电脑中继批量上传：请求体为连续的 [4 字节长度][JPEG]。
+
+        每批建议 <= 25 帧；服务器逐帧广播，不把整批写磁盘或数据库。
+        """
+        camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
+        if not camera or camera_source_type(camera) != "upload" or not camera["device_token_hash"]:
+            return fail(40401, "直传摄像头不存在或未启用", 404)
+        if not authenticate_camera_device(camera):
+            return fail(40103, "摄像头 Token 无效", 401)
+        max_bytes = int(current_app.config["CAMERA_FRAME_MAX_BYTES"])
+        max_batch = int(current_app.config.get("CAMERA_BATCH_MAX_BYTES", 8 * 1024 * 1024))
+        if request.content_length is not None and request.content_length > max_batch:
+            return fail(41301, "批量帧超过 8MB", 413)
+        data = request.get_data(cache=False)
+        if not data or len(data) > max_batch:
+            return fail(41301 if data else 42201, "批量帧为空或超过 8MB", 413 if data else 422)
+
+        count = 0
+        offset = 0
+        latest = None
+        while offset + 4 <= len(data):
+            length = int.from_bytes(data[offset:offset + 4], "big")
+            offset += 4
+            if length < 16 or length > max_bytes or offset + length > len(data):
+                return fail(42201, f"第 {count + 1} 帧长度或边界无效", 422)
+            frame_data = data[offset:offset + length]
+            offset += length
+            if not frame_data.startswith(b"\xff\xd8\xff"):
+                return fail(42201, f"第 {count + 1} 帧不是 JPEG", 422)
+            latest = camera_broker.publish(camera_id, frame_data)
+            count += 1
+        if offset != len(data) or count == 0:
+            return fail(42201, "批量数据存在不完整帧", 422)
+
+        camera_broker.mark_publisher(camera_id, request.remote_addr or "")
+        if latest is not None and camera_broker.should_persist(camera_id, 5.0):
+            try:
+                save_latest_camera_frame(camera_id, latest.data)
+            except Exception:
+                pass
+        return ok({"camera_id": camera_id, "frames": count,
+                   "sequence": latest.sequence if latest else 0})
+
+    @app.post("/api/device/cameras/<int:camera_id>/live")
+    def api_device_camera_live(camera_id):
+        camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
+        if not camera or camera_source_type(camera) != "upload" or not camera["device_token_hash"]:
+            return fail(40401, "直传摄像头不存在或未启用", 404)
+        if not authenticate_camera_device(camera):
+            return fail(40103, "摄像头 Token 无效", 401)
+
+        max_bytes = int(current_app.config["CAMERA_FRAME_MAX_BYTES"])
+        camera_broker.mark_publisher(camera_id, request.remote_addr or "")
+
+        def frames():
+            stream = request.environ["wsgi.input"]
+            received = 0
+
+            def read_exact(length: int) -> bytes:
+                chunks = []
+                remaining = length
+                while remaining > 0:
+                    chunk = stream.read(remaining)
+                    if not chunk:
+                        break
+                    chunks.append(chunk)
+                    remaining -= len(chunk)
+                return b"".join(chunks)
+
+            try:
+                # 先发送响应头，避免 gunicorn/nginx 等到第 100 帧才开始响应。
+                yield b'{"code":0,"status":"connected"}\n'
+                while True:
+                    header = read_exact(4)
+                    if not header:
+                        break
+                    if len(header) != 4:
+                        break
+                    length = int.from_bytes(header, "big")
+                    if length < 16 or length > max_bytes:
+                        current_app.logger.warning("bad live frame length camera=%s length=%s",
+                                                   camera_id, length)
+                        break
+                    data = read_exact(length)
+                    if len(data) != length:
+                        break
+                    if not data.startswith(b"\xff\xd8\xff") or not data.endswith(b"\xff\xd9"):
+                        current_app.logger.warning("invalid jpeg camera=%s bytes=%s",
+                                                   camera_id, len(data))
+                        break
+                    frame = camera_broker.publish(camera_id, data)
+                    received += 1
+                    if camera_broker.should_persist(camera_id, 1.0):
+                        try:
+                            save_latest_camera_frame(camera_id, data)
+                            ts = now_iso()
+                            execute(
+                                "UPDATE camera SET last_frame_at=?, status=1 WHERE camera_id=?",
+                                (ts, camera_id))
+                        except Exception:
+                            pass
+                    if received == 1:
+                        execute("UPDATE camera SET status=1 WHERE camera_id=?", (camera_id,))
+                    # 每 300 帧更新一次数据库心跳，避免高帧率下频繁写 SQLite。
+                    elif received % 300 == 0:
+                        execute("UPDATE camera SET last_frame_at=?, status=1 WHERE camera_id=?",
+                                (now_iso(), camera_id))
+                    if received % 100 == 0:
+                        yield b'{"code":0,"received":' + str(received).encode() + b'}\n'
+                    else:
+                        yield b""
+            except (OSError, ValueError) as exc:
+                current_app.logger.info("camera live ended id=%s received=%s err=%r",
+                                         camera_id, received, exc)
+            finally:
+                camera_broker.clear_publisher(camera_id)
+
+        return Response(stream_with_context(frames()), content_type="application/x-ndjson",
+                        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
 
     @app.get("/api/cameras/<int:camera_id>/stream")
     def api_camera_stream(camera_id):
         camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
-        if not camera or not camera["stream_url"]:
+        if not camera:
+            return fail(40401, "摄像头不存在", 404)
+        if camera_source_type(camera) == "upload":
+            if not camera_live_active(camera_id):
+                return fail(40401, "推流未连接；请使用最新帧接口", 404)
+
+            def live_frames():
+                boundary = "microfarmlive"
+                camera_broker.add_viewer(camera_id, 1)
+                sequence = 0
+                try:
+                    while True:
+                        frame = camera_broker.wait_next(camera_id, sequence, timeout=15)
+                        if frame is None:
+                            # 15 秒无新帧时结束，由前端自动重连，避免永久挂占线程。
+                            break
+                        sequence = frame.sequence
+                        # 单次 yield/单次 socket 写入，避免头部与帧体拆包触发延迟 ACK。
+                        yield ((f"--{boundary}\r\nContent-Type: image/jpeg\r\n"
+                                f"Content-Length: {len(frame.data)}\r\n\r\n").encode()
+                               + frame.data + b"\r\n")
+                finally:
+                    camera_broker.add_viewer(camera_id, -1)
+
+            resp = Response(stream_with_context(live_frames()),
+                            content_type="multipart/x-mixed-replace; boundary=microfarmlive")
+            resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+            resp.headers["X-Accel-Buffering"] = "no"
+            resp.headers["X-Stream-Mode"] = "broker"
+            return resp
+        if not camera["stream_url"]:
             return fail(40401, "摄像头未配置视频流", 404)
+
+        limiter = current_app.camera_stream_limiter
+        lease = limiter.acquire(camera_id)
+        if lease is None:
+            return fail(50302, "当前观看人数较多，请稍后重试", 503)
+
         req = urllib.request.Request(camera["stream_url"], headers={"User-Agent": "MicroFarm/1.0"})
         try:
-            upstream = urllib.request.urlopen(req, timeout=6)
+            upstream = urllib.request.urlopen(req, timeout=4)
         except (urllib.error.URLError, OSError, ValueError):
-            # 81 端口 MJPEG 不可用时，用 80 端口抓拍保底，约 1 帧/秒
-            resp = Response(stream_with_context(snapshot_mjpeg_frames(camera)),
+            # 先确认抓拍仍可用；离线时立即结束，不能无限重试并占住工作线程。
+            try:
+                initial_data, _ = fetch_camera_image(camera, timeout=4)
+            except Exception:
+                limiter.release(lease)
+                execute("UPDATE camera SET status=0 WHERE camera_id=?", (camera_id,))
+                return fail(50301, "摄像头当前不可用，请检查设备或 FRP 隧道", 503)
+
+            def generate_snapshot():
+                try:
+                    yield from snapshot_mjpeg_frames(
+                        camera,
+                        max_failures=current_app.config["CAMERA_SNAPSHOT_MAX_FAILURES"],
+                        initial_data=initial_data,
+                    )
+                finally:
+                    limiter.release(lease)
+
+            resp = Response(stream_with_context(generate_snapshot()),
                             content_type="multipart/x-mixed-replace; boundary=microfarmframe")
             resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
             resp.headers["X-Accel-Buffering"] = "no"
             resp.headers["X-Stream-Mode"] = "snapshot"
+            resp.call_on_close(lambda: limiter.release(lease))
             return resp
+
         execute("UPDATE camera SET status=1 WHERE camera_id=?", (camera_id,))
         content_type = upstream.headers.get("Content-Type") or \
             "multipart/x-mixed-replace; boundary=1221"
@@ -1578,10 +2049,12 @@ def register_routes(app: Flask):
                     upstream.close()
                 except Exception:
                     pass
+                limiter.release(lease)
 
         resp = Response(stream_with_context(generate()), content_type=content_type)
         resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
         resp.headers["X-Accel-Buffering"] = "no"
+        resp.call_on_close(lambda: limiter.release(lease))
         return resp
 
     @app.post("/api/cameras/<int:camera_id>/snapshot")
@@ -1626,24 +2099,48 @@ def register_routes(app: Flask):
     def api_create_camera():
         body = request.get_json(silent=True) or {}
         name = (body.get("name") or "").strip()
-        stream_url = (body.get("stream_url") or "").strip()
+        source_type = (body.get("source_type") or "stream").strip().lower()
+        raw_url = (body.get("stream_url") or "").strip()
         if not name:
             return fail(42201, "摄像头名称必填", 422)
-        if stream_url:
-            try:
-                stream_url = normalize_stream_url(stream_url)
-            except ValueError as exc:
-                return fail(42201, str(exc), 422)
-            dup = query_one("SELECT camera_id, name FROM camera WHERE stream_url=?", (stream_url,))
-            if dup:
-                return fail(40901, f"该地址已被“{dup['name']}”使用", 409)
+        if source_type not in ("stream", "upload"):
+            return fail(42201, "接入模式只能是 stream 或 upload", 422)
+        token = None
+        if source_type == "upload":
+            stream_url = ""
+            ip = ""
+            token = new_camera_token()
+            token_hash = camera_token_hash(token)
+            resolution = body.get("resolution") or "ESP32 定时 JPEG"
+            status = 0
+        else:
+            token_hash = None
+            if raw_url:
+                try:
+                    stream_url = normalize_stream_url(raw_url)
+                except ValueError as exc:
+                    return fail(42201, str(exc), 422)
+                dup = query_one("SELECT camera_id, name FROM camera WHERE stream_url=?", (stream_url,))
+                if dup:
+                    return fail(40901, f"该地址已被“{dup['name']}”使用", 409)
+            else:
+                stream_url = ""
+            ip = urlparse(stream_url).hostname or ""
+            resolution = body.get("resolution") or ("QVGA 320×240" if stream_url else "未接入")
+            status = 0 if stream_url else 2
         farm_id = int(body.get("farm_id") or 1)
         camera_id = execute(
-            "INSERT INTO camera (farm_id, name, ip, stream_url, resolution, status) VALUES (?,?,?,?,?,?)",
-            (farm_id, name, urlparse(stream_url).hostname or "", stream_url,
-             body.get("resolution") or ("QVGA 320×240" if stream_url else "未接入"), 0 if stream_url else 2))
-        audit("CAMERA_CREATE", "camera", str(camera_id))
-        return ok({"camera_id": camera_id})
+            "INSERT INTO camera (farm_id, name, ip, stream_url, resolution, status, source_type, "
+            "device_token_hash) VALUES (?,?,?,?,?,?,?,?)",
+            (farm_id, name, ip, stream_url, resolution, status, source_type, token_hash))
+        audit("CAMERA_CREATE", "camera", str(camera_id), detail=f"source={source_type}")
+        result = {"camera_id": camera_id, "source_type": source_type}
+        if token:
+            result.update({
+                "upload_token": token,
+                "upload_path": f"/api/device/cameras/{camera_id}/frame",
+            })
+        return ok(result)
 
     @app.put("/api/cameras/<int:camera_id>")
     @require_permission("device:edit")
@@ -1653,27 +2150,71 @@ def register_routes(app: Flask):
             return fail(40401, "摄像头不存在", 404)
         body = request.get_json(silent=True) or {}
         name = (body.get("name") or camera["name"]).strip()
+        previous_type = camera_source_type(camera)
+        source_type = (body.get("source_type") or previous_type).strip().lower()
         raw_url = (body.get("stream_url") if "stream_url" in body else camera["stream_url"]) or ""
         raw_url = str(raw_url).strip()
         if not name:
             return fail(42201, "摄像头名称必填", 422)
-        if raw_url:
-            try:
-                stream_url = normalize_stream_url(raw_url)
-            except ValueError as exc:
-                return fail(42201, str(exc), 422)
-            dup = query_one("SELECT camera_id, name FROM camera WHERE stream_url=? AND camera_id<>?",
-                            (stream_url, camera_id))
-            if dup:
-                return fail(40901, f"该地址已被“{dup['name']}”使用", 409)
-        else:
+        if source_type not in ("stream", "upload"):
+            return fail(42201, "接入模式只能是 stream 或 upload", 422)
+
+        token = None
+        if source_type == "upload":
             stream_url = ""
-        status = 2 if not stream_url else (0 if stream_url != camera["stream_url"] else camera["status"])
-        execute("UPDATE camera SET name=?, stream_url=?, ip=?, resolution=?, status=? WHERE camera_id=?",
-                (name, stream_url, urlparse(stream_url).hostname or "",
-                 body.get("resolution") or camera["resolution"], status, camera_id))
-        audit("CAMERA_UPDATE", "camera", str(camera_id))
-        return ok({"camera_id": camera_id})
+            ip = ""
+            token_hash = camera["device_token_hash"]
+            if previous_type != "upload" or not token_hash or body.get("rotate_token") is True:
+                token = new_camera_token()
+                token_hash = camera_token_hash(token)
+            status = camera["status"] if previous_type == "upload" else 0
+            resolution = body.get("resolution") or camera["resolution"] or "ESP32 定时 JPEG"
+            execute(
+                "UPDATE camera SET name=?, stream_url=?, ip=?, resolution=?, status=?, "
+                "source_type=?, device_token_hash=? WHERE camera_id=?",
+                (name, stream_url, ip, resolution, status, source_type, token_hash, camera_id))
+        else:
+            if raw_url:
+                try:
+                    stream_url = normalize_stream_url(raw_url)
+                except ValueError as exc:
+                    return fail(42201, str(exc), 422)
+                dup = query_one("SELECT camera_id, name FROM camera WHERE stream_url=? AND camera_id<>?",
+                                (stream_url, camera_id))
+                if dup:
+                    return fail(40901, f"该地址已被“{dup['name']}”使用", 409)
+            else:
+                stream_url = ""
+            status = 2 if not stream_url else (
+                0 if previous_type != "stream" or stream_url != camera["stream_url"] else camera["status"])
+            resolution = body.get("resolution") or camera["resolution"]
+            execute(
+                "UPDATE camera SET name=?, stream_url=?, ip=?, resolution=?, status=?, "
+                "source_type='stream', device_token_hash=NULL, last_frame_at=NULL WHERE camera_id=?",
+                (name, stream_url, urlparse(stream_url).hostname or "", resolution, status, camera_id))
+        audit("CAMERA_UPDATE", "camera", str(camera_id), detail=f"source={source_type}")
+        result = {"camera_id": camera_id, "source_type": source_type}
+        if token:
+            result.update({
+                "upload_token": token,
+                "upload_path": f"/api/device/cameras/{camera_id}/frame",
+            })
+        return ok(result)
+
+    @app.post("/api/cameras/<int:camera_id>/rotate-token")
+    @require_permission("device:edit")
+    def api_rotate_camera_token(camera_id):
+        camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
+        if not camera:
+            return fail(40401, "摄像头不存在", 404)
+        if camera_source_type(camera) != "upload":
+            return fail(42201, "只有 ESP32 直传摄像头需要 Token", 422)
+        token = new_camera_token()
+        execute("UPDATE camera SET device_token_hash=? WHERE camera_id=?",
+                (camera_token_hash(token), camera_id))
+        audit("CAMERA_TOKEN_ROTATE", "camera", str(camera_id))
+        return ok({"camera_id": camera_id, "upload_token": token,
+                   "upload_path": f"/api/device/cameras/{camera_id}/frame"})
 
     @app.delete("/api/cameras/<int:camera_id>")
     @require_permission("device:edit")
@@ -1682,6 +2223,11 @@ def register_routes(app: Flask):
         if not camera:
             return fail(40401, "摄像头不存在", 404)
         execute("DELETE FROM camera WHERE camera_id=?", (camera_id,))
+        if camera_source_type(camera) == "upload":
+            try:
+                latest_camera_frame_path(camera_id).unlink(missing_ok=True)
+            except OSError:
+                pass
         audit("CAMERA_DELETE", "camera", str(camera_id))
         return ok({"camera_id": camera_id})
 

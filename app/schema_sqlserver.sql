@@ -291,6 +291,10 @@ BEGIN
         resolution NVARCHAR(50)  NULL,
         status     INT NOT NULL CONSTRAINT DF_camera_status DEFAULT (0)
                    CONSTRAINT CK_camera_status CHECK (status IN (0, 1, 2)),
+        source_type NVARCHAR(16) NOT NULL CONSTRAINT DF_camera_source_type DEFAULT N'stream'
+                   CONSTRAINT CK_camera_source_type CHECK (source_type IN (N'stream', N'upload')),
+        device_token_hash NVARCHAR(64) NULL,
+        last_frame_at DATETIME2(0) NULL,
         created_at DATETIME2(0) NOT NULL CONSTRAINT DF_camera_created DEFAULT (SYSDATETIME()),
         CONSTRAINT FK_camera_farm FOREIGN KEY (farm_id)
             REFERENCES dbo.farm(farm_id) ON DELETE CASCADE

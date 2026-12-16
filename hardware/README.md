@@ -4,15 +4,18 @@
 
 ```text
 hardware/
-├── sensor/main.py     # 传感器节点固件
-├── camera/main.py     # 摄像头节点固件
-└── README.md          # 接线、烧录与接口说明
+├── sensor/main.py          # 传感器节点固件
+├── camera/main.py          # 原网页 MJPEG 图传固件
+├── camera/upload_main.py   # ESP32 定时 JPEG 直传模板（不含真实 Token）
+├── camera/*.local.py       # 本机私有配置（已被 .gitignore 忽略）
+└── README.md               # 接线、烧录与接口说明
 ```
 
 | 文件 | 作用 | 运行方式 |
 |---|---|---|
 | `sensor/main.py` | 传感器节点：DHT11、土壤湿度、光照、继电器、断网缓存、指令轮询 | Thonny 上传到传感器板运行 |
-| `camera/main.py` | 摄像头节点：OV2640 + ST7789 图传，提供 `/stream` 与 `/capture` | Thonny 上传到摄像头板运行 |
+| `camera/main.py` | 原摄像头节点：OV2640 + ST7789 图传，提供 `/stream` 与 `/capture` | Thonny 上传到摄像头板运行 |
+| `camera/upload_main.py` | 直传节点：每 5 秒抓拍并 POST JPEG，无需电脑中转或 frp | 复制为 `upload_main.local.py`，填配置后在 Thonny 运行 |
 
 > 摄像头代码里的 `cam.stream()` 是阻塞式 HTTP 图传服务，不能和传感器采集循环跑在同一块板子上。
 > 推荐用两块 ESP32-S3：一块接传感器，一块接摄像头；只有一块板时，二选一烧录。
@@ -64,7 +67,7 @@ FARM_ID = 2
 1. 平台已完成部署时，确认已在服务器执行过一次分组初始化（`tools/setup_groups.py`），已注册 `Computer微农园` / `SMU微农园` 与 `N-REAL` 节点、`S-31~S-35` 传感器；本地开发时先启动 `app` 平台并执行同一脚本；
 2. 用 Thonny 打开 `hardware/sensor/main.py`，把顶部 `WIFI_SSID` / `WIFI_PASSWORD` 改为实际热点，`SERVER_URL` 填平台地址（如 `http://8.210.39.250`），保存到 ESP32-S3 根目录并运行；
 3. 串口看到 `[WiFi] 已连接` 和 `[上报] seq=... inserted=...` 即成功；
-4. 管理端切换到 `SMU微农园`，在“设备管理”中确认节点 `N-REAL` 在线；大屏顶部切换到 `SMU微农园` 即可查看真实节点数据（`Computer微农园` 为电脑模拟器数据源，两者按 `farm_id` 隔离）；
+4. 管理端切换到 `SMU微农园`，在“设备管理”中确认节点 `N-REAL` 在线；数据会直接进入统一环境监测大屏，无需在大屏切换农园；
 5. 管理端切换到 `SMU微农园`，在“灌溉控制”下发启动指令后，节点在 8 秒内轮询到指令并吸合继电器。
 
 节点行为：
@@ -92,24 +95,26 @@ FARM_ID = 2
 | TP_CS | GPIO46 |
 | TP_PEN | GPIO2 |
 
-烧录步骤：
+先确认开发板已烧录带 `sensor`、`lcd` 模块的摄像头固件，接线与普中课程示例一致。两种接入方式可以随时烧回切换：
 
-1. 确认开发板已烧录带 `sensor`、`lcd` 模块的摄像头固件；
-2. 修改 `camera/main.py` 顶部 `SSID` / `PASSWORD`；
-3. 用 Thonny 保存为设备上的 `main.py` 并运行；
-4. LCD 和串口会显示 IP，例如 `192.168.43.10`；
-5. 浏览器打开 `http://192.168.43.10:81/stream` 能看到实时画面即成功。
+### 方式 A：ESP32 主动直传 JPEG（无需电脑/frp）
 
-平台接入（云端部署，ESP32 与电脑连接同一热点）：
+1. 平台管理端切换到 `SMU微农园` →“视频监控”→ 新建摄像头，接入模式选择“ESP32 定时直传 JPEG”；保存后复制 `CAMERA_ID` 和只显示一次的 `CAMERA_TOKEN`；
+2. 复制 `camera/upload_main.py` 为 `camera/upload_main.local.py`，填写 `WIFI_SSID`、`WIFI_PASSWORD`、`SERVER_BASE`、`CAMERA_ID`、`CAMERA_TOKEN`。`*.local.py` 已被 Git 忽略，不要把真实 Token 写回公共模板；
+3. 用 Thonny 打开私有副本并运行，先不要急于设为开机自启。串口应依次出现 WiFi 已连接、`[API]` 方法清单、`[UPLOAD] OK`；
+4. 平台“视频监控”和 SMU 大屏约 5 秒刷新一帧。手动“抓拍保存/病虫害识别”会使用服务器收到的最新帧，不会再连接摄像头；
+5. 连续成功后，再把私有副本内容保存到设备根目录的 `main.py`。保存前先在电脑备份原网页图传 `main.py`。
 
-1. 电脑端运行 `simulator/3-启动真实摄像头中转.bat`，输入摄像头 IP（如 `192.168.43.10`），把固件 81/80 端口统一中转为本机 `127.0.0.1:8100` 的 `/stream` 与 `/capture`；
-2. 电脑端再运行 `simulator/2-启动frp隧道.bat`，把本机 `8100` 映射到云服务器 `127.0.0.1:8100`；
-3. 登录平台并切换到 `SMU微农园`，进入“视频监控”确认 `SMU实景摄像头` 状态在线（地址已预置为 `http://127.0.0.1:8100/stream`）；
-4. 大屏和工作台会自动出现实时画面；“抓拍保存”调用 `/capture` 保存 JPEG，“抓拍识别”会抓拍后送入病虫害识别流程。
+默认 QVGA 320×240、5 秒一帧，服务器限制 2MB/帧；超过 45 秒没有新帧即显示离线，最后一帧保留并压暗。断网时不积压照片，恢复后下一轮继续上传。若 `CAPTURE_MODE="auto"` 无法拍照，按串口 `[API]` 方法清单调整为 `snapshot` 或 `capture`，并保留完整错误信息。
 
-> 若平台与摄像头在同一局域网做本地开发，也可以不经过 frp，直接在管理端摄像头地址填 `http://<摄像头IP>:81/stream`（只填 IP 也可），平台会自动补全 81 端口流地址与 80 端口抓拍地址。
+### 方式 B：原网页图传 + 电脑中转/frp（保留作回退）
 
-> ESP32 图传通常只稳定支持一个客户端。大屏和管理端同时打开时，如果画面卡住，先关闭其中一个页面再刷新。
+1. 修改 `camera/main.py` 顶部 `SSID` / `PASSWORD`，保存为设备上的 `main.py` 并运行；
+2. LCD 和串口显示 IP，例如 `192.168.43.10`；浏览器打开 `http://192.168.43.10:81/stream` 可验证图传；
+3. 云端部署时，电脑运行 `simulator/3-启动真实摄像头中转.bat` 输入摄像头 IP，再运行 `simulator/2-启动frp隧道.bat`，把本机 8100 映射到服务器 `127.0.0.1:8100`；
+4. 平台 `SMU实景摄像头` 使用 `http://127.0.0.1:8100/stream`。本地开发也可直接填 `http://<摄像头IP>:81/stream`（只填 IP 会自动补全 81 端口和 80 端口抓拍地址）。
+
+> 原 ESP32 MJPEG 图传通常只稳定支持一个客户端。大屏和管理端同时打开时，如果画面卡住，先关闭其中一个页面再刷新。直传方式由设备主动上传，不受这个单客户端拉流限制。
 
 ## 4. 平台接口
 
@@ -119,6 +124,8 @@ FARM_ID = 2
 | POST | `/api/telemetry/batch` | 批量遥测，按 `node_sn + sensor_code + ts` 去重 |
 | GET | `/api/devices/<node_sn>/commands` | 设备轮询待执行灌溉指令 |
 | POST | `/api/devices/<node_sn>/commands/<task_id>/ack` | 回执：`running` / `done` / `failed` |
+| POST | `/api/device/cameras/<camera_id>/frame` | 直传 JPEG 原始字节；Header：`Authorization: Bearer <CAMERA_TOKEN>` |
+| GET | `/api/cameras/<camera_id>/latest-frame` | 读取直传摄像头最新 JPEG；`X-Camera-Online` 表示帧是否新鲜 |
 | GET | `http://<摄像头IP>:81/stream` | MJPEG 实时流 |
 | GET | `http://<摄像头IP>/capture` | 单帧 JPEG（80 端口） |
 
@@ -144,7 +151,11 @@ FARM_ID = 2
 
 - **WiFi 连不上**：ESP32 不支持 5G；校园网常开 AP 隔离，优先用手机热点。
 - **平台连不上**：确认 ESP32 已连上热点且能访问外网；`SERVER_URL` 填服务器地址（云端 `http://8.210.39.250`，本地开发填运行平台电脑的局域网 IP 加端口 5001，不要填 `127.0.0.1`）；同时确认安全组/防火墙已放行对应端口。
-- **摄像头画面打不开**：先用浏览器直接访问 `http://<IP>:81/stream` 与 `http://<IP>/capture`；能看说明平台地址填错，不能看说明摄像头固件/接线问题。
-- **大屏看不到真实硬件数据**：确认已执行 `python tools/setup_groups.py`，并在大屏顶部切换到 `SMU微农园`；确认节点 `N-REAL` 的 IP/热点能访问 `SERVER_URL`。
+- **直传返回 401**：`CAMERA_ID` 与 Token 不匹配，或重置过 Token；到管理端重新复制/重置。
+- **直传返回 422**：请求体不是 JPEG 或为空；检查 `[CAPTURE]` 日志，不要把 PNG/JSON 当 JPEG 上传。
+- **直传返回 413**：单帧超过 2MB；保持 QVGA，不要使用 UXGA 等大尺寸。
+- **直传连不上服务器**：确认热点可访问外网、`SERVER_BASE` 不带末尾路径，云端安全组已放行 80；不要填 `127.0.0.1`。
+- **原摄像头画面打不开**：先用浏览器直接访问 `http://<IP>:81/stream` 与 `http://<IP>/capture`；能看说明平台地址填错，不能看说明摄像头固件/接线问题。
+- **大屏看不到硬件数据**：确认已执行 `python tools/setup_groups.py`，节点 `N-REAL` 的 IP/热点能访问 `SERVER_URL`，并检查最近上报时间；统一大屏无需切换农园。
 - **土壤湿度一直是 0 或 100**：重新标定 `SOIL_DRY_RAW` / `SOIL_WET_RAW`。
 - **灌溉没有动作**：确认平台“灌溉控制”里任务状态为待执行，节点在线，继电器接线与高低电平配置正确。

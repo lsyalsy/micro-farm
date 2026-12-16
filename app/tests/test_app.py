@@ -3,6 +3,7 @@
 import io
 import os
 import sys
+from datetime import datetime
 from pathlib import Path
 
 import pytest
@@ -162,6 +163,72 @@ def test_screen_hides_stale_data(app, client):
     data = client.get("/api/farms/1/dashboard").get_json()["data"]
     assert data["latest"] == []
     assert data["online"] == 0
+
+
+def test_screen_unified_view_across_farms(app, client):
+    """默认大屏汇总所有启用农园；显式 farm_id 仍保持原有隔离。"""
+    con = dbx.connect(app.config)
+    try:
+        owner_id = con.execute("SELECT user_id FROM sys_user WHERE username='admin'").fetchone()[0]
+        farm_id = con.insert(
+            "INSERT INTO farm (farm_code, name, longitude, latitude, owner_id, is_public, status) "
+            "VALUES ('F-UNIFIED', '统一视图测试农园', 104.0, 30.0, ?, 1, 1)", (owner_id,))
+        gateway_id = con.insert(
+            "INSERT INTO gateway (gateway_sn, model, status, farm_id) VALUES ('GW-UNIFIED', 'TEST', 0, ?)",
+            (farm_id,))
+        node_id = con.insert(
+            "INSERT INTO sensor_node (node_sn, node_type, location, status, gateway_id, farm_id) "
+            "VALUES ('N-UNIFIED', 'test', '统一视图测试位置', 0, ?, ?)", (gateway_id, farm_id))
+        con.execute(
+            "INSERT INTO sensor (sensor_code, measure_type, unit, range_min, range_max, "
+            "period_min, status, node_id) VALUES ('S-UNIFIED', 'air_temperature', '℃', -10, 50, 5, 1, ?)",
+            (node_id,))
+        con.execute(
+            "INSERT INTO camera (farm_id, name, stream_url, resolution, status) "
+            "VALUES (?, '统一视图测试摄像头', '', 'TEST', 0)", (farm_id,))
+        con.execute("UPDATE reading SET ts='2000-01-01 00:00:00'")
+        con.execute("UPDATE sensor_node SET last_heartbeat='2000-01-01 00:00:00'")
+        con.commit()
+    finally:
+        con.close()
+
+    ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    res = client.post("/api/telemetry/batch", json={
+        "node_sn": "N-UNIFIED",
+        "measurements": [{"sensor_code": "S-UNIFIED", "value": 31.25, "ts": ts, "quality": 0}],
+    })
+    assert res.status_code == 200
+    assert res.get_json()["data"]["inserted"] == 1
+
+    unified = client.get("/api/screen/dashboard").get_json()
+    assert unified["fresh"] is True
+    assert unified["latest"]["air_temperature"]["value"] == 31.25
+    assert unified["device"]["device_id"] == "N-UNIFIED"
+    assert unified["summary"]["online_devices"] == 1
+
+    farm1 = client.get("/api/screen/dashboard?farm_id=1").get_json()
+    assert farm1["fresh"] is False
+    assert farm1["latest"]["air_temperature"]["value"] is None
+
+    cameras = client.get("/api/cameras").get_json()["data"]
+    assert any(cam["name"] == "统一视图测试摄像头" for cam in cameras)
+    cameras_farm1 = client.get("/api/cameras?farm_id=1").get_json()["data"]
+    assert all(cam["farm_id"] == 1 for cam in cameras_farm1)
+
+    con = dbx.connect(app.config)
+    try:
+        con.execute("UPDATE farm SET is_public=0 WHERE farm_id=?", (farm_id,))
+        con.commit()
+    finally:
+        con.close()
+    private = client.get("/api/screen/dashboard").get_json()
+    assert private["fresh"] is False
+    assert private["latest"]["air_temperature"]["value"] is None
+    assert all(cam["farm_id"] != farm_id for cam in client.get("/api/cameras").get_json()["data"])
+
+    page = client.get("/").get_data(as_text=True)
+    assert 'id="farmSelect"' not in page
+    assert 'id="farmHeading"' not in page
 
 
 def test_history(client):
@@ -436,4 +503,228 @@ def test_camera_create_bare_ip_normalized(client):
 def test_camera_capture_url_uses_port_80():
     from app import camera_capture_url
     assert camera_capture_url("http://10.201.252.185:81/stream") == "http://10.201.252.185/capture"
+
+
+JPEG_BYTES = b"\xff\xd8\xff\xe0" + b"MicroFarmTestFrame" + b"\xff\xd9"
+
+
+def create_upload_camera(client, name="ESP32 直传测试"):
+    created = client.post("/api/cameras", json={
+        "name": name, "farm_id": 1, "source_type": "upload",
+    })
+    assert created.status_code == 200
+    return created.get_json()["data"]
+
+
+def test_esp32_upload_camera_auth_and_latest_frame(client):
+    login(client)
+    created = create_upload_camera(client)
+    camera_id = created["camera_id"]
+    token = created["upload_token"]
+    upload_url = f"/api/device/cameras/{camera_id}/frame"
+
+    bad = client.post(upload_url, data=JPEG_BYTES, content_type="image/jpeg",
+                      headers={"Authorization": "Bearer wrong-token"})
+    assert bad.status_code == 401
+
+    empty = client.post(upload_url, data=b"", content_type="image/jpeg",
+                        headers={"X-Camera-Token": token})
+    assert empty.status_code == 422
+
+    not_jpeg = client.post(upload_url, data=b"not-a-jpeg", content_type="image/jpeg",
+                           headers={"X-Camera-Token": token})
+    assert not_jpeg.status_code == 422
+
+    uploaded = client.post(upload_url, data=JPEG_BYTES, content_type="image/jpeg",
+                           headers={"Authorization": f"Bearer {token}"})
+    assert uploaded.status_code == 200
+    assert uploaded.get_json()["data"]["bytes"] == len(JPEG_BYTES)
+
+    # 大屏无需登录即可读取最新帧，但管理配置不会泄露 Token 哈希。
+    frame = client.get(f"/api/cameras/{camera_id}/latest-frame")
+    assert frame.status_code == 200
+    assert frame.data == JPEG_BYTES
+    assert frame.headers["X-Camera-Online"] == "1"
+    cameras = client.get("/api/cameras?farm_id=1").get_json()["data"]
+    cam = next(c for c in cameras if c["camera_id"] == camera_id)
+    assert cam["source_type"] == "upload"
+    assert cam["online"] is True
+    assert cam["stream"] is None
+    assert cam["frame_url"] == f"/api/cameras/{camera_id}/latest-frame"
+    assert "device_token_hash" not in cam
+
+    # 手动抓拍使用当前最新帧，不主动连接 ESP32。
+    snapshot = client.post(f"/api/cameras/{camera_id}/snapshot")
+    assert snapshot.status_code == 200
+    assert snapshot.get_json()["data"]["file_size"] == len(JPEG_BYTES)
+
+
+def test_esp32_upload_camera_offline_keeps_last_frame(app, client):
+    login(client)
+    created = create_upload_camera(client, name="断线保留画面")
+    camera_id = created["camera_id"]
+    token = created["upload_token"]
+    upload_url = f"/api/device/cameras/{camera_id}/frame"
+    headers = {"X-Camera-Token": token}
+    assert client.post(upload_url, data=JPEG_BYTES, content_type="image/jpeg",
+                       headers=headers).status_code == 200
+
+    con = dbx.connect(app.config)
+    try:
+        con.execute("UPDATE camera SET last_frame_at='2000-01-01 00:00:00', status=1 "
+                    "WHERE camera_id=?", (camera_id,))
+        con.commit()
+    finally:
+        con.close()
+
+    frame = client.get(f"/api/cameras/{camera_id}/latest-frame")
+    assert frame.status_code == 200
+    assert frame.data == JPEG_BYTES
+    assert frame.headers["X-Camera-Online"] == "0"
+    cameras = client.get("/api/cameras?farm_id=1").get_json()["data"]
+    cam = next(c for c in cameras if c["camera_id"] == camera_id)
+    assert cam["online"] is False
+    assert cam["status"] == 0
+
+
+def test_esp32_upload_camera_size_limit(client, app):
+    app.config["CAMERA_FRAME_MAX_BYTES"] = 32
+    login(client)
+    created = create_upload_camera(client, name="超大帧测试")
+    camera_id = created["camera_id"]
+    token = created["upload_token"]
+    res = client.post(
+        f"/api/device/cameras/{camera_id}/frame",
+        data=JPEG_BYTES + b"x" * 100,
+        content_type="image/jpeg",
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert res.status_code == 413
+
+
+def test_camera_live_broker_stream_and_auth(app, client):
+    from camera_live import broker
+    broker.reset()
+    try:
+        login(client)
+        created = create_upload_camera(client, name="中继直播测试")
+        camera_id = created["camera_id"]
+        token = created["upload_token"]
+        url = f"/api/device/cameras/{camera_id}/live"
+        frame1 = JPEG_BYTES
+        frame2 = JPEG_BYTES.replace(b"MicroFarmTestFrame", b"LiveFrame0000000002")
+        payload = (len(frame1).to_bytes(4, "big") + frame1 +
+                   len(frame2).to_bytes(4, "big") + frame2)
+
+        bad = client.post(url, data=payload, content_type="application/octet-stream",
+                          headers={"Authorization": "Bearer wrong"})
+        assert bad.status_code == 401
+
+        # 测试客户端会缓冲完整请求；真实 relay 使用 chunked 长连接。
+        response = client.post(
+            url, data=payload, content_type="application/octet-stream",
+            headers={"Authorization": f"Bearer {token}"})
+        assert response.status_code == 200
+        assert b'"status":"connected"' in response.data
+        assert broker.latest(camera_id).data == frame2
+
+        cameras = client.get("/api/cameras?farm_id=1").get_json()["data"]
+        cam = next(c for c in cameras if c["camera_id"] == camera_id)
+        # 推流请求结束后应立即显示非直播，但最后一帧仍可用于抓拍。
+        assert cam["live"] is False
+        snapshot = client.post(f"/api/cameras/{camera_id}/snapshot")
+        assert snapshot.status_code == 200
+
+        broker.publish(camera_id, frame2)
+        assert app.camera_stream_limiter is not None
+        stream = client.get(f"/api/cameras/{camera_id}/stream", buffered=False)
+        assert stream.status_code == 200
+        assert stream.headers["X-Stream-Mode"] == "broker"
+        first_chunk = next(stream.response)
+        assert b"--microfarmlive" in first_chunk
+        stream.close()
+    finally:
+        broker.reset()
+
+
+def test_camera_token_rotate_and_mode_switch(client):
+    login(client)
+    created = create_upload_camera(client, name="轮换 Token 测试")
+    camera_id = created["camera_id"]
+    old_token = created["upload_token"]
+    rotated = client.post(f"/api/cameras/{camera_id}/rotate-token")
+    assert rotated.status_code == 200
+    new_token = rotated.get_json()["data"]["upload_token"]
+    assert new_token != old_token
+
+    url = f"/api/device/cameras/{camera_id}/frame"
+    assert client.post(url, data=JPEG_BYTES, content_type="image/jpeg",
+                       headers={"X-Camera-Token": old_token}).status_code == 401
+    assert client.post(url, data=JPEG_BYTES, content_type="image/jpeg",
+                       headers={"X-Camera-Token": new_token}).status_code == 200
+
+    # 不显式传 source_type 的旧客户端编辑名称时，应保持直传模式。
+    renamed = client.put(f"/api/cameras/{camera_id}", json={"name": "只改名称"})
+    assert renamed.status_code == 200
+    assert "upload_token" not in renamed.get_json()["data"]
+    assert client.post(url, data=JPEG_BYTES, content_type="image/jpeg",
+                       headers={"X-Camera-Token": new_token}).status_code == 200
+
+    switched = client.put(f"/api/cameras/{camera_id}", json={
+        "name": "切回旧图传", "source_type": "stream",
+        "stream_url": "http://127.0.0.1:9/stream",
+    })
+    assert switched.status_code == 200
+    assert client.post(url, data=JPEG_BYTES, content_type="image/jpeg",
+                       headers={"X-Camera-Token": new_token}).status_code == 404
+
+
+def test_offline_stream_fails_fast_and_releases_slot(app, client, monkeypatch):
+    """离线摄像头不能进入无限抓拍重试，结束后必须释放并发名额。"""
+    def unavailable(*args, **kwargs):
+        raise OSError("camera offline")
+
+    monkeypatch.setattr("app.urllib.request.urlopen", unavailable)
+    monkeypatch.setattr("app.fetch_camera_image", unavailable)
+
+    res = client.get("/api/cameras/1/stream")
+    assert res.status_code == 503
+    assert res.get_json()["code"] == 50301
+    assert app.camera_stream_limiter.active == 0
+
+
+def test_stream_limit_rejects_immediately_without_queue(app, client):
+    """名额用尽时直接 503，不能让请求排队拖垮普通 API。"""
+    limiter = app.camera_stream_limiter
+    limiter.max_total = 1
+    limiter.max_per_camera = 1
+    lease = limiter.acquire(1)
+    assert lease is not None
+    try:
+        res = client.get("/api/cameras/1/stream")
+        assert res.status_code == 503
+        assert res.get_json()["code"] == 50302
+        assert limiter.active == 1
+    finally:
+        limiter.release(lease)
+    assert limiter.active == 0
+    limiter.release(lease)  # 重复释放必须是安全的空操作
+    assert limiter.active == 0
+
+
+def test_snapshot_stream_stops_after_failures(monkeypatch):
+    """保底抓拍连续失败后生成器必须结束，不能永久占用线程。"""
+    import app as app_module
+
+    calls = {"count": 0}
+
+    def unavailable(*args, **kwargs):
+        calls["count"] += 1
+        raise OSError("capture offline")
+
+    monkeypatch.setattr(app_module, "fetch_camera_image", unavailable)
+    monkeypatch.setattr(app_module.time, "sleep", lambda _seconds: None)
+    frames = list(app_module.snapshot_mjpeg_frames({}, max_failures=2))
+    assert frames == []
+    assert calls["count"] == 2
 

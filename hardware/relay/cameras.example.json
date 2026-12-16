@@ -1,0 +1,21 @@
+{
+  "server_base": "http://8.210.39.250",
+  "cameras": [
+    {
+      "name": "SMU-ESP32-01",
+      "enabled": true,
+      "camera_id": 7,
+      "token": "PASTE_CAMERA_7_TOKEN_HERE",
+      "source_url": "http://10.220.56.205:81/stream",
+      "fps_limit": 0
+    },
+    {
+      "name": "SMU-ESP32-02-示例",
+      "enabled": false,
+      "camera_id": 8,
+      "token": "PASTE_CAMERA_8_TOKEN_HERE",
+      "source_url": "http://192.168.43.11:81/stream",
+      "fps_limit": 0
+    }
+  ]
+}

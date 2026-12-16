@@ -1,0 +1,15 @@
+[Unit]
+Description=MicroFarm Async Camera Live Hub
+After=network.target microfarm.service
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/microfarm
+Environment=DB_PATH=/opt/microfarm/data/microfarm.db
+Environment=UPLOAD_DIR=/opt/microfarm/uploads
+ExecStart=/opt/microfarm/.venv/bin/python -u /opt/microfarm/live_server.py
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

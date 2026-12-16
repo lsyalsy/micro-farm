@@ -209,6 +209,9 @@ CREATE TABLE IF NOT EXISTS camera (
     stream_url  TEXT    NOT NULL,
     resolution  TEXT,
     status      INTEGER NOT NULL DEFAULT 0 CHECK (status IN (0, 1, 2)),
+    source_type TEXT    NOT NULL DEFAULT 'stream' CHECK (source_type IN ('stream', 'upload')),
+    device_token_hash TEXT,
+    last_frame_at TEXT,
     created_at  TEXT    NOT NULL DEFAULT (datetime('now', 'localtime')),
     FOREIGN KEY (farm_id) REFERENCES farm(farm_id) ON DELETE CASCADE
 );

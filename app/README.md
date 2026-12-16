@@ -4,7 +4,7 @@
 
 ## 1. 功能范围
 
-- 环境监测大屏 `/`：实时传感器指标、趋势曲线、告警与设备状态；顶部可切换 `Computer微农园` / `SMU微农园`
+- 环境监测大屏 `/`：统一展示公开农园的实时传感器指标、趋势曲线、告警、设备状态与摄像头，不区分采集终端类型；显式传 `farm_id` 仍可按农园查询
 - 登录、会话与 RBAC 权限（ADMIN / MANAGER / GROWER / VIEWER），连续失败锁定
 - 微农园列表、创建、编辑、逻辑删除与多园区概况
 - 网关、传感器节点、探头台账、心跳与 90 秒离线判定
@@ -14,7 +14,7 @@
 - 全部指标图表：折线、面积、柱状、雷达、仪表盘、风向罗盘，大屏可向下滚动查看
 - 告警列表、告警确认、告警 CSV
 - 灌溉指令下发、设备轮询执行、执行回执与任务记录
-- 摄像头管理、MJPEG 实时图传代理、抓拍保存、离线占位样式、抓拍识别
+- 摄像头管理、MJPEG 代理与 ESP32 定时 JPEG 直传、Token 鉴权、最新帧保留、抓拍保存、离线占位、抓拍识别
 - 病虫害图片上传 / 摄像头抓拍识别与识别报告
 - 用户新增、编辑、禁用、删除、角色分配、密码重置，个人密码修改，审计日志与导出
 - 环境监测数据大屏 `/screen`（与首页同一页面）
@@ -46,9 +46,11 @@ DB_BACKEND=sqlite python app.py
 | `PORT` | `5001` | 本地监听端口，也可用命令行参数指定 |
 | `UPLOAD_DIR` | `app/uploads` | 摄像头抓拍与病虫害图片目录 |
 | `CAMERA_STREAM_URL` | `http://192.168.43.10/stream` | 首次建库时的默认摄像头流地址 |
+| `CAMERA_FRAME_MAX_BYTES` | `2097152` | 直传 JPEG 大小上限（2MB） |
+| `CAMERA_UPLOAD_FRESH_SECONDS` | `45` | 直传帧超过该秒数未更新则离线 |
 | `SECRET_KEY` | 课程演示默认值 | 生产环境请通过环境变量设置固定密钥 |
 
-首次启动后，如需启用真实硬件 / 电脑模拟器的双微农园分组（大屏顶部可切换 `Computer微农园` 与 `SMU微农园`），执行一次（幂等，可重复执行）：
+首次启动后，如需注册额外的硬件节点、传感器与摄像头，执行一次（幂等，可重复执行）：
 
 ```powershell
 $env:DB_BACKEND="sqlite"
@@ -68,11 +70,17 @@ $env:DB_BACKEND="sqlite"
 
 ## 3. 摄像头接入
 
-项目支持两种摄像头来源，对外都提供同一套接口：`/stream`（MJPEG 实时流）与 `/capture`（单帧 JPEG）。
+项目支持两种摄像头来源：普通摄像头走 `/stream`（MJPEG 实时流）与 `/capture`（单帧 JPEG）；ESP32 直传摄像头使用设备 Token 主动 POST JPEG，前端定时读取最新帧。
 
 ### 3.1 真实 ESP32 摄像头（SMU微农园）
 
-摄像头固件使用课程实验的 OV2640 图传代码，烧录 `hardware/camera/main.py` 后提供：
+**推荐：定时 JPEG 直传，无需电脑中转或 frp。** 在管理端新建“ESP32 定时直传 JPEG”摄像头，取得 `camera_id` 与一次性 Token，将 `hardware/camera/upload_main.py` 复制为 `*.local.py` 并填写 WiFi、服务器和 Token。设备每 5 秒上传 QVGA JPEG；服务器只覆盖 `uploads/camera_<id>_latest.jpg`，不会逐帧写数据库。超过 45 秒无新帧显示离线并保留最后一帧。接口为：
+
+- 设备上传：`POST /api/device/cameras/<id>/frame`，原始 JPEG 请求体，Header `Authorization: Bearer <token>`；
+- 最新画面：`GET /api/cameras/<id>/latest-frame`，响应头 `X-Camera-Online` 表示是否新鲜；
+- 手动抓拍/病虫害识别：复用服务器最新帧，不再反向连接设备。
+
+**回退：原网页图传 + 电脑中转/frp。** 烧录 `hardware/camera/main.py` 后提供：
 
 - 实时流：`http://<ESP32_IP>:81/stream`
 - 单帧抓拍：`http://<ESP32_IP>/capture`（80 端口）
@@ -118,7 +126,7 @@ app/
 │   ├── camera-offline.jpg
 │   └── video1.svg ~ video4.svg
 ├── tests/
-│   └── test_app.py      # 35 个 pytest 用例（使用临时 SQLite 测试库）
+│   └── test_app.py      # 40 个 pytest 用例（支持临时 SQLite / SQL Server 测试库）
 ├── tools/
 │   ├── computer_simulator.py   # 电脑端模拟节点 + 本地控制面板
 │   ├── camera_service.py       # 统一摄像头服务（本地视频 / ESP32 中转）
@@ -142,7 +150,7 @@ $env:TEST_DB_BACKEND="sqlite"
 & "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pytest -q
 ```
 
-每个用例在临时目录创建独立 SQLite 数据库并重建表结构，不会影响正式数据。当前共 35 条用例，覆盖登录锁定、会话、RBAC、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD 与地址规范化、用户管理与删除规则、病虫害识别、审计和 SQL 注入等场景。
+SQLite 用例在临时目录创建独立数据库；SQL Server 用例重建 `MicroFarmTest`，均不会影响正式数据。当前共 40 条用例，覆盖登录锁定、会话、RBAC、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入等场景。
 
 ## 6. 主要接口
 
@@ -168,8 +176,11 @@ $env:TEST_DB_BACKEND="sqlite"
 | POST | `/api/control/irrigation` | 灌溉控制（nonce 防重放） |
 | GET | `/api/irrigation/tasks` | 灌溉任务记录 |
 | GET/POST/PUT/DELETE | `/api/cameras` | 摄像头管理与状态 |
-| GET | `/api/cameras/<id>/stream` | MJPEG 代理流 |
-| POST | `/api/cameras/<id>/snapshot` | 抓拍并保存 |
+| GET | `/api/cameras/<id>/stream` | 普通摄像头 MJPEG 代理流 |
+| POST | `/api/device/cameras/<id>/frame` | ESP32 直传 JPEG（Bearer Token） |
+| GET | `/api/cameras/<id>/latest-frame` | 直传摄像头最新 JPEG |
+| POST | `/api/cameras/<id>/rotate-token` | 重置直传 Token |
+| POST | `/api/cameras/<id>/snapshot` | 抓拍并保存（直传模式使用最新帧） |
 | GET | `/api/video-records` | 抓拍记录 |
 | GET/PUT | `/api/thresholds` | 阈值规则 |
 | GET/POST/PUT/DELETE | `/api/users`、`/api/users/<id>` | 用户管理（含删除与保护规则） |
@@ -185,6 +196,6 @@ $env:TEST_DB_BACKEND="sqlite"
 - 病虫害识别在演示环境使用文件名规则模拟置信度，真实部署时可替换为本地 AI 推理服务。
 - 遥测接口按 `reading_uid = node_sn:sensor_code:ts` 去重，模拟节点断点续传；真实固件不携带时间戳，由服务器统一写入当前时间。
 - 灌溉指令使用 `nonce` 唯一约束防重放；网关离线或心跳超过 90 秒时拒绝下发。
-- 摄像头流由 Flask 同源代理，前端不直接跨域访问摄像头，便于统一处理在线状态和未连接封面。
-- 演示库闲置超过 10 分钟后会自动补齐 Farm 1 最近 1 小时的演示数据；节点心跳在线时不会覆盖。
+- 普通摄像头流由 Flask 同源代理；直传摄像头由设备主动 HTTP POST，前端定时读取同源最新帧，便于统一处理在线状态、最后一帧和未连接封面。
+- 系统不会自动补齐遥测假数据；大屏与管理端只展示 `DATA_FRESH_SECONDS`（默认 180 秒）内的新数据，超时显示等待数据并将设备标记为离线。
 - ESP32-S3 硬件代码在仓库根目录 `hardware/`，需用 Thonny 单独烧录；传感器节点与摄像头节点建议分两块板。
