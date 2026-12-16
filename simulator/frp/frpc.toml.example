@@ -2,6 +2,9 @@
 serverAddr = "YOUR_SERVER_IP"
 serverPort = 7000
 
+# 大屏同时拉多路 MJPEG 时把连接池调大，避免 “work connection pool is full”
+transport.poolCount = 32
+
 auth.method = "token"
 auth.token = "REPLACE_WITH_YOUR_FRP_TOKEN"
 
