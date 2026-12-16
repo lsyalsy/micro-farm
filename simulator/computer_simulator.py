@@ -72,6 +72,35 @@ def pid_on_port(port: int):
         return None
 
 
+def kill_zone_processes(port: int) -> int:
+    """杀掉所有监听该端口的 camera_service 进程。
+
+    Windows 的 SO_REUSEADDR 允许多个进程同时绑定同一端口，
+    只杀 Get-NetTCPConnection 返回的那一个 PID 会留下孤儿进程，
+    导致"指派不生效"。这里按命令行匹配把所有旧实例都清掉。
+    """
+    try:
+        ps = (
+            "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+            "Where-Object { $_.CommandLine -match 'camera_service' -and "
+            "$_.CommandLine -match '--listen\\s+{p}(\\s|$)' } | "
+            "ForEach-Object { $_.ProcessId }"
+        ).format(p=int(port))
+        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                             capture_output=True, text=True, timeout=30)
+        pids = set()
+        for token in (out.stdout or "").split():
+            if token.strip().isdigit():
+                pids.add(int(token))
+        for pid in pids:
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=15)
+        if pids:
+            time.sleep(1.0)
+        return len(pids)
+    except Exception:
+        return 0
+
+
 def start_zone_service(port: int, video_path: str):
     args = [sys.executable, os.path.join(str(BASE_DIR), "camera_service.py"),
             "--source", "video", "--video", video_path, "--listen", str(port)]
@@ -724,10 +753,16 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "message": "未知分区"}, 400)
                 return
             port = ZONE_PORTS[zone]
-            old = pid_on_port(port)
-            if old:
+            killed = kill_zone_processes(port)
+            # 兜底：如果还有任何监听该端口的进程（比如不是 camera_service），也清掉
+            for _ in range(3):
+                old = pid_on_port(port)
+                if not old:
+                    break
                 subprocess.run(["taskkill", "/F", "/PID", str(old)], capture_output=True, timeout=10)
-                time.sleep(1.0)
+                time.sleep(0.8)
+            if killed:
+                time.sleep(0.5)
             try:
                 start_zone_service(port, fp)
             except Exception as exc:
