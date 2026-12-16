@@ -113,7 +113,7 @@ python -m pytest -q
 - **ESP32 传感器节点**：`hardware/sensor/main.py`（节点 `N-REAL`，归属 `SMU微农园`，上报 `S-31~S-35`；大屏顶部切换到 `SMU微农园` 查看真实数据）
 - **ESP32 摄像头节点**：`hardware/camera/main.py`（OV2640 + ST7789，平台按 `http://<IP>:81/stream` 取流、`http://<IP>/capture` 抓拍，管理端只填 IP 即可自动补全）
 - **接线与烧录说明**：`hardware/README.md`，烧录前先修改文件顶部的 WiFi 账号密码与 `SERVER_URL`；首次接入前先执行一次 `python tools/setup_groups.py`
-- **电脑端模拟器**：`simulator/` 目录下的启动脚本可同时启动模拟器面板（`http://127.0.0.1:8300`）与本地视频摄像头服务（`http://127.0.0.1:8200`）；通过环境变量 `SERVER_URL` 指定平台地址，默认 `http://127.0.0.1:5001`
+- **电脑端模拟器**：`simulator/` 目录下的启动脚本可同时启动模拟器面板（`http://127.0.0.1:8300`）与本地视频摄像头服务（`http://127.0.0.1:8200`）；通过环境变量 `SERVER_URL` 指定平台地址，默认 `http://8.210.39.250`；运行环境统一使用 Conda 的 `microfarm_env`（视频解码依赖 `opencv-python-headless`），启动脚本已内置该环境路径
 - **frp 内网穿透**：仓库只提供 `*.toml.example` 模板，使用前复制为 `frpc.toml` / `frps.toml` 并填写自己的服务器地址与 token
 
 ## 云端部署
