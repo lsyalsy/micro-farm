@@ -949,7 +949,7 @@ async function switchView(view) {
 
 /* ------------------------------ 事件绑定 ------------------------------ */
 function bindEvents() {
-  $$(".nav-item").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
+  $$(".nav-item[data-view]").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
   $$(".quick-btn").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
   $("refreshBtn").addEventListener("click", () => switchView(state.view));
   $("farmSelect").addEventListener("change", (e) => {

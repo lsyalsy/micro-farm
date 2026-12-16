@@ -51,7 +51,12 @@ REAL_SENSORS = [
     ("S-34", "air_humidity", "%", 0, 100, 5),
     ("S-35", "light", "lux", 0, 100000, 5),
 ]
-COMPUTER_CAMERA_URLS = [f"http://127.0.0.1:8200/stream?c={i}" for i in range(1, 5)]
+COMPUTER_CAMERA_URLS = [
+    "http://127.0.0.1:8200/stream",   # 微农园全景（主视频服务）
+    "http://127.0.0.1:8201/stream",   # A区种植区（面板分区指派）
+    "http://127.0.0.1:8202/stream",   # B区种植区
+    "http://127.0.0.1:8203/stream",   # 温室育苗区
+]
 REAL_CAMERA_URL = "http://127.0.0.1:8100/stream"
 
 
@@ -181,7 +186,7 @@ def main() -> None:
         con.commit()
         print(f"[OK] Farm1 -> Computer微农园；Farm2 -> SMU微农园(farm_id={farm2})")
         print(f"[OK] 复制阈值规则 {copied} 条；真实节点 {REAL_NODE_SN} / 传感器 S-31~S-35 已就绪")
-        print("[OK] Computer 摄像头 -> http://127.0.0.1:8200/stream?c=1..4")
+        print("[OK] Computer 摄像头 -> http://127.0.0.1:8200~8203/stream（全景 + A/B/温室分区）")
         print("[OK] SMU 摄像头 -> http://127.0.0.1:8100/stream")
     finally:
         con.close()
