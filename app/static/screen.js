@@ -15,6 +15,13 @@ const SENSOR_ORDER = [
 ];
 
 const $ = (id) => document.getElementById(id);
+
+function esc(text) {
+  return String(text ?? "").replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+  }[c]));
+}
+
 const farmParam = Number(new URLSearchParams(window.location.search).get("farm_id"));
 let savedFarm = 0;
 try { savedFarm = Number(localStorage.getItem("mf_screen_farm")) || 0; } catch { savedFarm = 0; }

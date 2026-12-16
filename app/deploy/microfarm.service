@@ -9,7 +9,8 @@ Environment=DB_BACKEND=sqlite
 Environment=DB_PATH=/opt/microfarm/data/microfarm.db
 Environment=UPLOAD_DIR=/opt/microfarm/uploads
 Environment=PYTHONUNBUFFERED=1
-ExecStart=/opt/microfarm/.venv/bin/gunicorn -w 1 --threads 8 -b 127.0.0.1:8000 --timeout 120 "app:create_app()"
+# 摄像头 MJPEG 流会长期占用线程，线程数需留足余量（大屏 4 路 + 管理端 + 模拟器面板预览 + 普通 API）
+ExecStart=/opt/microfarm/.venv/bin/gunicorn -w 1 --threads 64 -b 127.0.0.1:8000 --timeout 120 "app:create_app()"
 Restart=on-failure
 RestartSec=3
 
