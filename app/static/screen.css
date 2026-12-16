@@ -46,6 +46,8 @@ svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .top-right{display:flex;align-items:center;gap:12px;flex-wrap:nowrap}
 .live-pill{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:99px;border:1px solid rgba(127,227,166,.24);background:rgba(127,227,166,.08);color:#b7f2cd;font-size:11px;white-space:nowrap}
 .live-pill i{width:6px;height:6px;border-radius:50%;background:var(--green);animation:pulse 1.8s infinite}
+.live-pill.stale{border-color:rgba(245,179,92,.35);background:rgba(245,179,92,.10);color:#ffd9a6}
+.live-pill.stale i{background:var(--orange);animation:none}
 .clock{display:flex;align-items:baseline;gap:10px;white-space:nowrap}
 .clock #clockTime{font-size:19px;font-weight:650;color:#dff9f3;font-variant-numeric:tabular-nums;letter-spacing:.02em}
 .clock #clockDate{font-size:11.5px;color:var(--muted)}

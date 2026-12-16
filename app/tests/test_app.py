@@ -141,6 +141,29 @@ def test_dashboard(client):
     assert len(body["data"]["latest"]) >= 6
 
 
+def test_screen_hides_stale_data(app, client):
+    """长时间没有新遥测时，大屏与看板应展示为空/离线，而不是继续显示旧数据。"""
+    con = dbx.connect(app.config)
+    try:
+        con.execute("UPDATE reading SET ts='2000-01-01 00:00:00'")
+        con.execute("UPDATE sensor_node SET last_heartbeat='2000-01-01 00:00:00'")
+        con.execute("UPDATE gateway SET last_heartbeat='2000-01-01 00:00:00'")
+        con.commit()
+    finally:
+        con.close()
+    body = client.get("/api/screen/dashboard?farm_id=1").get_json()
+    assert body["fresh"] is False
+    assert body["latest"]["air_temperature"]["value"] is None
+    assert body["summary"]["avg_temperature"] is None
+    assert body["summary"]["rain_today"] is None
+    assert all(len(points) == 0 for points in body["trends"].values())
+    assert body["rain"] == []
+    login(client)
+    data = client.get("/api/farms/1/dashboard").get_json()["data"]
+    assert data["latest"] == []
+    assert data["online"] == 0
+
+
 def test_history(client):
     login(client)
     res = client.get("/api/farms/1/history?metric=soil_moisture&hours=24")

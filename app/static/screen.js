@@ -90,14 +90,17 @@ function renderSensors(latest) {
   }).join("");
 }
 
-function renderAlerts(alerts) {
+function renderAlerts(alerts, fresh = true) {
   if (!alerts || !alerts.length) {
-    $("alertList").innerHTML = '<div class="alert-item">暂无告警，系统运行正常</div>';
-    $("toastTitle").textContent = "系统运行正常";
-    $("toastTitle").style.color = "var(--green)";
-    $("toastText").textContent = "暂无告警，数据接入正常";
-    if (state.toastKey !== "none") {
-      state.toastKey = "none";
+    $("alertList").innerHTML = fresh
+      ? '<div class="alert-item">暂无告警，系统运行正常</div>'
+      : '<div class="alert-item">当前暂无传感器上报数据，等待节点重新接入</div>';
+    $("toastTitle").textContent = fresh ? "系统运行正常" : "等待数据接入";
+    $("toastTitle").style.color = fresh ? "var(--green)" : "var(--orange)";
+    $("toastText").textContent = fresh ? "暂无告警，数据接入正常" : "当前没有新的遥测数据，请检查节点或模拟器是否运行";
+    const key = fresh ? "none" : "stale";
+    if (state.toastKey !== key) {
+      state.toastKey = key;
       flashToast();
     }
     return;
@@ -394,7 +397,12 @@ function drawLineChart(canvas, series, colors, leftUnit, rightUnit) {
 function drawBars(canvas, points) {
   const { ctx, w, h } = setupCanvas(canvas);
   ctx.clearRect(0, 0, w, h);
-  if (!points.length) return;
+  if (!points.length) {
+    ctx.fillStyle = "#7ea6a3";
+    ctx.font = "13px Microsoft YaHei";
+    ctx.fillText("暂无数据", 18, h / 2);
+    return;
+  }
   const pad = { l: 38, r: 10, t: 16, b: 28 };
   const plotW = w - pad.l - pad.r;
   const plotH = h - pad.t - pad.b;
@@ -697,12 +705,18 @@ async function load() {
     const body = await getJSON(`/api/screen/dashboard?farm_id=${farmId}`);
     if (farmId !== state.farmId) return; // 切换微农园后丢弃过期响应
     state.data = body;
+    const fresh = body.fresh !== false;
+    const pill = $("livePill");
+    if (pill) {
+      pill.classList.toggle("stale", !fresh);
+      pill.innerHTML = `<i></i>${fresh ? "实时监测" : "等待数据"}`;
+    }
     if (body.farm && body.farm.name) {
       $("farmHeading").textContent = `· ${body.farm.name}环境监测数据大屏`;
     }
     renderSummary(body.summary);
     renderSensors(body.latest);
-    renderAlerts(body.alerts);
+    renderAlerts(body.alerts, fresh);
     renderDevice(body.device, body.system);
     drawAll(body);
   } catch (err) {
