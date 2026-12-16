@@ -235,14 +235,6 @@ def test_sql_injection_login(client):
     assert res.status_code == 401
 
 
-def test_simulate(client):
-    login(client)
-    res = client.post("/api/simulate", json={"farm_id": 1})
-    body = res.get_json()
-    assert res.status_code == 200
-    assert body["data"]["inserted"] >= 6
-
-
 def test_session_public(client):
     res = client.get("/api/session")
     assert res.status_code == 200

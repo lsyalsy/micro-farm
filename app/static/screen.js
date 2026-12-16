@@ -140,9 +140,9 @@ function cameraTile(cam) {
   const tile = document.createElement("figure");
   tile.className = "video-card";
   tile.dataset.id = cam.camera_id;
-  const hint = cam.configured ? "等待 ESP32 图传画面" : "管理端配置视频流地址";
+  const hint = cam.configured ? "等待摄像头画面" : "管理端配置视频流地址";
   tile.innerHTML = `
-    <img class="cam-feed" alt="">
+    <img class="cam-feed" alt="${esc(cam.name || "摄像头")}">
     <div class="cam-offline"><span><b>未连接</b><small>${hint}</small></span></div>
     <span class="cam-tag">${cam.resolution || "MJPEG"}</span>
     <figcaption><i></i>${cam.name}</figcaption>`;
@@ -164,7 +164,7 @@ function updateCameraTile(cam) {
   }
   const img = tile.querySelector(".cam-feed");
   const hint = !cam.configured ? "管理端配置视频流地址"
-    : (cam.online ? "正在建立图传连接" : "ESP32 图传未连接");
+    : (cam.online ? "正在建立图传连接" : "摄像头画面未连接");
   tile.querySelector(".cam-offline small").textContent = hint;
 
   if (!cam.online || !cam.stream) {
@@ -209,11 +209,13 @@ function renderCameras(cams) {
 }
 
 async function loadCameras() {
+  const farmId = state.farmId;
   try {
-    const body = await getJSON(`/api/cameras?farm_id=${state.farmId}`);
+    const body = await getJSON(`/api/cameras?farm_id=${farmId}`);
+    if (farmId !== state.farmId) return; // 切换微农园后丢弃过期响应
     renderCameras(body.data || []);
   } catch {
-    $("cameraSummary").textContent = "摄像头服务不可用";
+    if (farmId === state.farmId) $("cameraSummary").textContent = "摄像头服务不可用";
   }
 }
 
@@ -641,8 +643,10 @@ function drawAll(data) {
 }
 
 async function load() {
+  const farmId = state.farmId;
   try {
-    const body = await getJSON(`/api/screen/dashboard?farm_id=${state.farmId}`);
+    const body = await getJSON(`/api/screen/dashboard?farm_id=${farmId}`);
+    if (farmId !== state.farmId) return; // 切换微农园后丢弃过期响应
     state.data = body;
     if (body.farm && body.farm.name) {
       $("farmHeading").textContent = `· ${body.farm.name}环境监测数据大屏`;
@@ -653,6 +657,7 @@ async function load() {
     renderDevice(body.device, body.system);
     drawAll(body);
   } catch (err) {
+    if (farmId !== state.farmId) return;
     $("toastTitle").textContent = "数据连接异常";
     $("toastTitle").style.color = "var(--red)";
     $("toastText").textContent = err.message || "无法连接数据库，请检查服务";
@@ -683,31 +688,9 @@ function selectFarm(id) {
   url.searchParams.set("farm_id", String(id));
   history.replaceState(null, "", url);
   state.toastKey = "";
-  $("simulateBtn").style.display = id === 1 ? "" : "none";
   $("cameraGrid").innerHTML = "";
   load();
   loadCameras();
-}
-
-async function simulate() {
-  const btn = $("simulateBtn");
-  btn.disabled = true;
-  btn.textContent = "采集中…";
-  try {
-    await getJSON("/api/screen/simulate", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ farm_id: state.farmId }),
-    });
-    await load();
-  } catch (err) {
-    $("toastTitle").textContent = "模拟采集失败";
-    $("toastTitle").style.color = "var(--red)";
-    $("toastText").textContent = err.message;
-  } finally {
-    btn.disabled = false;
-    btn.textContent = "模拟采集";
-  }
 }
 
 async function init() {
@@ -715,12 +698,10 @@ async function init() {
   setInterval(clock, 1000);
   loadSession();
   await loadFarms();
-  $("simulateBtn").style.display = state.farmId === 1 ? "" : "none";
   load();
   loadCameras();
   state.timer = setInterval(load, 3000);
   state.cameraTimer = setInterval(loadCameras, 5000);
-  $("simulateBtn").addEventListener("click", simulate);
   window.addEventListener("resize", () => {
     clearTimeout(window.__resizeTimer);
     window.__resizeTimer = setTimeout(() => { if (state.data) drawAll(state.data); }, 180);

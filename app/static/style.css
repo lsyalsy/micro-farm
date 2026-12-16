@@ -33,6 +33,10 @@ a{color:var(--teal)}
 .pill{display:inline-flex;align-items:center;justify-content:center;min-width:28px;height:22px;padding:0 9px;border-radius:999px;background:rgba(245,185,66,.16);color:var(--orange);font-size:12px}
 .primary-btn,.ghost-btn,.danger-btn,.mini-btn{border-radius:9px;border:1px solid transparent;cursor:pointer;padding:9px 15px;font-size:13px;transition:.18s ease;white-space:nowrap}
 .primary-btn{background:linear-gradient(145deg,#6fffe9,#25cbb9);color:#03201d;font-weight:700}
+.primary-btn:disabled,.ghost-btn:disabled,.mini-btn:disabled{opacity:.6;cursor:not-allowed}
+select.select{min-width:150px}
+.top-actions{display:flex;gap:10px;align-items:center}
+@media (max-width:720px){.console-top{flex-direction:column;align-items:flex-start;gap:10px}.top-actions{width:100%}.top-actions .select{flex:1}}
 .primary-btn:hover{box-shadow:0 0 20px rgba(43,227,209,.28);transform:translateY(-1px)}
 .ghost-btn{background:rgba(43,227,209,.06);color:var(--teal);border-color:var(--line2)}
 .ghost-btn:hover{background:rgba(43,227,209,.15)}

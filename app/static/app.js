@@ -16,7 +16,7 @@ const VIEW_META = {
   overview: ["工作台", "园区运行概况与快捷操作"],
   data: ["实时数据", "历史趋势查询与 CSV 导出"],
   devices: ["设备管理", "网关、节点与传感器配置"],
-  camera: ["视频监控", "ESP32-S3 实时图传、抓拍与地址配置"],
+  camera: ["视频监控", "实时图传、抓拍与地址配置"],
   irrigation: ["灌溉控制", "指令下发、设备回执与任务记录"],
   alarms: ["告警中心", "阈值告警、病虫害预警与确认处置"],
   pest: ["病虫害识别", "上传图片或摄像头抓拍识别"],
@@ -133,7 +133,7 @@ async function loadOverviewNodesFallback() {
 function cameraFeedHtml(cam, key) {
   return `
     <img class="cam-feed" data-key="${key}" alt="">
-    <div class="cam-offline"><span><b>未连接</b><small>${cam.configured ? "等待 ESP32 图传画面" : "请在下方配置视频流地址"}</small></span></div>`;
+    <div class="cam-offline"><span><b>未连接</b><small>${cam.configured ? "等待摄像头画面" : "请在下方配置视频流地址"}</small></span></div>`;
 }
 
 function mountCamera(wrap, cam, key) {
@@ -182,7 +182,7 @@ async function snapshotCamera(cameraId) {
   const cam = state.cameras.find((c) => c.camera_id === Number(cameraId))
     || state.previewCamera;
   if (!cam) return toast("没有可用的摄像头", true);
-  if (!cam.online) return toast("摄像头当前未连接，请检查 ESP32 图传", true);
+  if (!cam.online) return toast("摄像头当前未连接，请检查摄像头或视频源", true);
   try {
     const r = await api(`/api/cameras/${cam.camera_id}/snapshot`, { method: "POST" });
     toast(`抓拍成功：${r.file_size} 字节`);
@@ -956,19 +956,6 @@ function bindEvents() {
     state.farmId = Number(e.target.value);
     switchView(state.view);
   });
-  $("simulateBtn").addEventListener("click", async () => {
-    const btn = $("simulateBtn");
-    btn.disabled = true; btn.textContent = "采集中…";
-    try {
-      await api("/api/simulate", {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ farm_id: state.farmId }),
-      });
-      toast("模拟采集完成");
-      if (state.view === "overview") await loadOverview();
-    } catch (e) { toast(e.message, true); }
-    finally { btn.disabled = false; btn.textContent = "模拟采集"; }
-  });
   $("metricSelect").addEventListener("change", loadHistory);
   $("rangeSelect").addEventListener("change", loadHistory);
   $("chartType").addEventListener("change", loadHistory);
@@ -1153,7 +1140,7 @@ async function init() {
   await loadOverview();
   await loadOverviewNodesFallback();
   state.timer = setInterval(() => {
-    if (state.view === "overview") loadOverview().catch(() => {});
+    if (!document.hidden && state.view === "overview") loadOverview().catch(() => {});
   }, 5000);
 }
 

@@ -4,7 +4,8 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>微农云智 · 微农园环境监测数据大屏</title>
-<link rel="stylesheet" href="{{ url_for('static', filename='screen.css') }}">
+<link rel="icon" type="image/svg+xml" href="{{ static_url('favicon.svg') }}">
+<link rel="stylesheet" href="{{ static_url('screen.css') }}">
 </head>
 <body>
 <svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg">
@@ -34,7 +35,6 @@
       </select>
       <div class="clock"><span id="clockTime">--:--:--</span><span id="clockDate">----</span></div>
       <a id="authBtn" class="ghost-btn auth-btn" href="/login">登录</a>
-      <button id="simulateBtn" class="ghost-btn" type="button">模拟采集</button>
     </div>
   </header>
 
@@ -75,7 +75,7 @@
 
     <section class="col center">
       <section class="panel video-panel">
-        <div class="panel-head"><span class="mark"></span><h2>微农园视频监控 · <span id="cameraTitle">0 路接入</span></h2><span class="muted" id="cameraSummary">ESP32-S3 · MJPEG</span></div>
+        <div class="panel-head"><span class="mark"></span><h2>微农园视频监控 · <span id="cameraTitle">0 路接入</span></h2><span class="muted" id="cameraSummary">摄像头 · MJPEG</span></div>
         <div id="cameraGrid" class="video-grid"></div>
       </section>
 
@@ -161,7 +161,7 @@
 
   <div class="toast" id="toast"><span class="toast-dot"></span><div><b id="toastTitle">正常数据接入</b><p id="toastText">系统运行正常</p></div></div>
 </div>
-<script src="{{ url_for('static', filename='screen.js') }}"></script>
+<script src="{{ static_url('screen.js') }}"></script>
 </body>
 </html>
 

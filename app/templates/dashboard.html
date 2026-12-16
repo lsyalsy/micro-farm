@@ -4,7 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>微农云智 · 管理控制台</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+  <link rel="icon" type="image/svg+xml" href="{{ static_url('favicon.svg') }}">
+  <link rel="stylesheet" href="{{ static_url('style.css') }}">
 </head>
 <body>
 <div class="console">
@@ -43,8 +44,7 @@
       <div class="top-actions">
         <select id="farmSelect" class="select"></select>
         <button id="refreshBtn" class="ghost-btn" type="button">刷新</button>
-        <button id="simulateBtn" class="primary-btn" type="button">模拟采集</button>
-      </div>
+        </div>
     </header>
 
     <section id="view-overview" class="view active">
@@ -61,7 +61,7 @@
           <div class="card-head"><h3>实时画面</h3><span id="camName" class="muted">--</span></div>
           <div id="camPreview" class="cam-preview">
             <img class="cam-feed" alt="">
-            <div class="cam-offline"><span><b>未连接</b><small>等待 ESP32 图传画面</small></span></div>
+            <div class="cam-offline"><span><b>未连接</b><small>等待摄像头画面</small></span></div>
           </div>
           <div class="cam-toolbar">
             <button id="snapshotBtn" class="ghost-btn" type="button">抓拍保存</button>
@@ -211,7 +211,7 @@
     <section id="view-irrigation" class="view">
       <div class="two-col">
         <article class="card">
-          <div class="card-head"><h3>下发灌溉指令</h3><span class="muted">指令由 ESP32 轮询执行</span></div>
+          <div class="card-head"><h3>下发灌溉指令</h3><span class="muted">指令由在线节点轮询执行</span></div>
           <form id="irrigationForm" class="form-grid">
             <label>动作<select id="irrigationAction"><option value="start">启动灌溉</option><option value="stop">停止灌溉</option></select></label>
             <label>时长（秒）<input id="irrigationDuration" type="number" min="1" max="3600" value="300"></label>
@@ -324,6 +324,6 @@
     <div id="toast" class="console-toast"></div>
   </main>
 </div>
-<script src="{{ url_for('static', filename='app.js') }}"></script>
+<script src="{{ static_url('app.js') }}"></script>
 </body>
 </html>

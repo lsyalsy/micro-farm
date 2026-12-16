@@ -112,6 +112,27 @@ def create_app(config: dict | None = None) -> Flask:
     if config:
         app.config.update(config)
     app.json = MicroFarmJSONProvider(app)
+
+    def static_url(filename: str) -> str:
+        """静态资源 URL 附带文件修改时间，避免浏览器缓存旧版 JS/CSS。"""
+        path = Path(app.static_folder) / filename
+        try:
+            version = int(path.stat().st_mtime)
+        except OSError:
+            version = 0
+        return url_for("static", filename=filename, v=version)
+
+    app.jinja_env.globals["static_url"] = static_url
+
+    @app.after_request
+    def set_response_headers(resp):
+        if request.path.startswith("/api/"):
+            resp.headers.setdefault("Cache-Control", "no-store")
+        resp.headers.setdefault("X-Content-Type-Options", "nosniff")
+        resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
+        resp.headers.setdefault("Referrer-Policy", "same-origin")
+        return resp
+
     Path(app.config["UPLOAD_DIR"]).mkdir(parents=True, exist_ok=True)
     init_db(app.config, app.config["CAMERA_STREAM_URL"])
     register_routes(app)
@@ -1220,40 +1241,6 @@ def register_routes(app: Flask):
             "server_time": now_iso(),
         })
 
-    @app.post("/api/screen/simulate")
-    def api_screen_simulate():
-        body = request.get_json(silent=True) or {}
-        try:
-            farm_id = int(body.get("farm_id", 1))
-        except (TypeError, ValueError):
-            farm_id = 1
-        if farm_id != 1:
-            return fail(42201, "仅 Computer 微农园支持大屏模拟采集", 422)
-        ts = now_iso()
-        sensors = query(
-            "SELECT s.sensor_id, s.sensor_code, s.measure_type, s.node_id, s.unit, n.node_sn "
-            "FROM sensor s JOIN sensor_node n ON n.node_id=s.node_id "
-            "WHERE n.farm_id=? AND s.sensor_code BETWEEN 'S-01' AND 'S-13'", (farm_id,))
-        for sensor in sensors:
-            last = query_one(
-                "SELECT value FROM reading WHERE sensor_id=? ORDER BY ts DESC LIMIT 1",
-                (sensor["sensor_id"],))
-            base = last["value"] if last else 0
-            delta = max(abs(base) * 0.006, 0.02)
-            value = round(base + random.uniform(-delta, delta), 2)
-            uid = f"{sensor['node_sn']}:{sensor['sensor_code']}:{ts}"
-            get_db().execute(
-                "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
-                "SELECT ?,?,?,?,?,?,?,0 WHERE NOT EXISTS (SELECT 1 FROM reading WHERE reading_uid=?)",
-                (uid, sensor["sensor_id"], sensor["node_id"], farm_id, ts, value, sensor["unit"], uid))
-            evaluate_threshold(farm_id, sensor, sensor["node_id"], value, ts)
-        get_db().execute(
-            "UPDATE sensor_node SET status=1, last_heartbeat=? WHERE node_sn='N-01'", (ts,))
-        get_db().execute(
-            "UPDATE gateway SET status=1, last_heartbeat=? WHERE farm_id=?", (ts, farm_id))
-        get_db().commit()
-        return ok({"server_time": ts, "inserted": len(sensors), "farm_id": farm_id})
-
     # ---------------- 摄像头与视频
     @app.get("/uploads/<path:filename>")
     def uploaded_file(filename):
@@ -1600,41 +1587,6 @@ def register_routes(app: Flask):
                 (now_iso(), node["gateway_id"]))
         get_db().commit()
         return ok({"inserted": inserted, "skipped": skipped, "seq": body.get("seq")})
-
-    @app.post("/api/simulate")
-    @login_required
-    def api_simulate():
-        farm_id = int((request.get_json(silent=True) or {}).get("farm_id", 1))
-        rows = query("SELECT s.*, n.farm_id AS node_farm_id FROM sensor s "
-                     "JOIN sensor_node n ON n.node_id=s.node_id WHERE n.farm_id=?", (farm_id,))
-        ranges = {"soil_temperature": (21, 30), "soil_moisture": (25, 65), "soil_ph": (6.0, 7.2),
-                  "air_temperature": (18, 24), "air_humidity": (45, 70), "light": (25000, 50000),
-                  "wind_speed": (3, 6), "wind_direction": (100, 200), "soil_ec": (80, 130),
-                  "soil_n": (20, 32), "soil_p": (120, 170), "soil_k": (1.2, 2.4),
-                  "rainfall": (5, 30)}
-        ts = now_iso()
-        count = 0
-        for r in rows:
-            last = query_one("SELECT value FROM reading WHERE sensor_id=? ORDER BY ts DESC LIMIT 1",
-                             (r["sensor_id"],))
-            if last:
-                delta = max(abs(last["value"]) * 0.006, 0.02)
-                val = round(last["value"] + random.uniform(-delta, delta), 2)
-            else:
-                lo, hi = ranges.get(r["measure_type"], (0, 100))
-                val = round(random.uniform(lo, hi), 2)
-            uid = f"{r['node_id']}:{r['sensor_code']}:{ts}"
-            cur = get_db().execute(
-                "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
-                "SELECT ?,?,?,?,?,?,?,0 WHERE NOT EXISTS (SELECT 1 FROM reading WHERE reading_uid=?)",
-                (uid, r["sensor_id"], r["node_id"], farm_id, ts, val, r["unit"], uid))
-            if cur.rowcount:
-                count += 1
-                evaluate_threshold(farm_id, r, r["node_id"], val, ts)
-        execute("UPDATE sensor_node SET status=1, last_heartbeat=? WHERE node_sn='N-01'", (ts,))
-        execute("UPDATE gateway SET status=1, last_heartbeat=? WHERE gateway_sn='GW-001'", (ts,))
-        get_db().commit()
-        return ok({"inserted": count, "ts": ts})
 
     # ---------------- 控制
     @app.post("/api/control/irrigation")
