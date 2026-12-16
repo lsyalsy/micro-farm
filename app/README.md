@@ -47,6 +47,14 @@ python app.py
 云端 Linux 部署配置见 `deploy/`：`microfarm.service`（systemd + gunicorn）与 `nginx-microfarm.conf`（80 端口反向代理）。
 
 首次启动会自动建库、执行 `schema_sqlserver.sql`，并在空库时写入演示数据。
+如需启用真实硬件 / 电脑模拟器的双微农园分组（大屏顶部可切换 `Computer微农园` 与 `SMU微农园`），首次启动后执行一次：
+
+```bash
+python tools/setup_groups.py
+```
+
+脚本会幂等注册真实网关 `GW-REAL`、节点 `N-REAL`、传感器 `S-31~S-35` 与 `SMU实景摄像头`。
+
 如果已有旧版 `farm.db` 数据，先执行一次迁移：
 
 ```bash
@@ -55,10 +63,10 @@ python migrate_sqlite_to_sqlserver.py
 
 `farm.db` 仅作为历史数据源保留，应用已不再读写它。
 
-浏览器访问：
-- 环境监测大屏（首页）：<http://127.0.0.1:5001>
-- 管理控制台：<http://127.0.0.1:5001/dashboard>（点击大屏右上角“登录”进入）
-- 登录页：<http://127.0.0.1:5001/login>
+在本机浏览器访问（以下为本地运行地址，仅在运行平台的本机有效）：
+- 环境监测大屏（首页）：`http://127.0.0.1:5001`
+- 管理控制台：`http://127.0.0.1:5001/dashboard`（点击大屏右上角“登录”进入）
+- 登录页：`http://127.0.0.1:5001/login`
 
 > 默认端口为 5001（避免与本机其他课程项目的 5000 端口冲突）。
 > 如需换端口：`python app.py 5002`，或 PowerShell 中先执行 `$env:PORT=5002` 再 `python app.py`。

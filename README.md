@@ -72,11 +72,19 @@ python app.py
 DB_BACKEND=sqlite python app.py
 ```
 
-启动后访问：
+首次启动后，如需启用真实硬件 / 电脑模拟器的双微农园分组（大屏顶部可切换 `Computer微农园` 与 `SMU微农园`），在 `app` 目录执行一次初始化脚本（幂等，可重复执行）：
 
-- 环境监测大屏（首页）：<http://127.0.0.1:5001>
-- 管理控制台：<http://127.0.0.1:5001/dashboard>
-- 登录页：<http://127.0.0.1:5001/login>
+```bash
+python tools/setup_groups.py
+```
+
+> 脚本会注册真实网关 `GW-REAL`、节点 `N-REAL`、传感器 `S-31~S-35` 与 `SMU实景摄像头`；使用 SQLite 时请保持相同的 `DB_BACKEND` / `DB_PATH` 环境变量。
+
+启动后在本机浏览器访问（以下为本地运行地址，仅在运行平台的本机有效）：
+
+- 环境监测大屏（首页）：`http://127.0.0.1:5001`
+- 管理控制台：`http://127.0.0.1:5001/dashboard`
+- 登录页：`http://127.0.0.1:5001/login`
 
 默认端口为 `5001`，可通过 `python app.py 5002` 或环境变量 `PORT` 修改。
 
@@ -102,9 +110,9 @@ python -m pytest -q
 
 ## 硬件与本地模拟
 
-- **ESP32 传感器节点**：`hardware/sensor/main.py`（DHT11、土壤湿度、光照、继电器、断网缓存、灌溉指令轮询）
-- **ESP32 摄像头节点**：`hardware/camera/main.py`（OV2640 + ST7789，默认提供 `http://<IP>:81/stream` 与 `http://<IP>/capture`）
-- **接线与烧录说明**：`hardware/README.md`，烧录前先修改文件顶部的 WiFi 账号密码与 `SERVER_URL`
+- **ESP32 传感器节点**：`hardware/sensor/main.py`（节点 `N-REAL`，归属 `SMU微农园`，上报 `S-31~S-35`；大屏顶部切换到 `SMU微农园` 查看真实数据）
+- **ESP32 摄像头节点**：`hardware/camera/main.py`（OV2640 + ST7789，平台按 `http://<IP>:81/stream` 取流、`http://<IP>/capture` 抓拍，管理端只填 IP 即可自动补全）
+- **接线与烧录说明**：`hardware/README.md`，烧录前先修改文件顶部的 WiFi 账号密码与 `SERVER_URL`；首次接入前先执行一次 `python tools/setup_groups.py`
 - **电脑端模拟器**：`simulator/` 目录下的启动脚本可同时启动模拟器面板（`http://127.0.0.1:8300`）与本地视频摄像头服务（`http://127.0.0.1:8200`）；通过环境变量 `SERVER_URL` 指定平台地址，默认 `http://127.0.0.1:5001`
 - **frp 内网穿透**：仓库只提供 `*.toml.example` 模板，使用前复制为 `frpc.toml` / `frps.toml` 并填写自己的服务器地址与 token
 

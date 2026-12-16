@@ -8,9 +8,11 @@
 接入微农云智平台：
   1. 烧录支持 sensor/lcd 的摄像头固件，把本文件保存为设备上的 main.py；
   2. 上电后 LCD/串口会显示 IP，例如 192.168.43.10；
-  3. 实时流地址：http://<IP>/stream（MJPEG）
-     单帧抓拍：http://<IP>/capture
-  4. 在平台“视频监控”里把视频流地址填成 http://<IP>/stream 即可。
+  3. 实时流地址：http://<IP>:81/stream（MJPEG，81 端口）
+     单帧抓拍：http://<IP>/capture（80 端口）
+  4. 在平台“视频监控”里只填摄像头 IP（如 192.168.43.10）即可，
+     平台会自动补全为 http://<IP>:81/stream，并走 80 端口 /capture 抓拍；
+     所属微农园为 SMU微农园（在管理端切换微农园后配置）。
 
 接线（与普中原版一致，不要改动）：
     GND  -- GND
@@ -166,7 +168,7 @@ if __name__ == "__main__":
         print("      → 按上面 排查 1/2/3 逐项确认。")
     else:
         ip = wlan.ifconfig()[0]
-        print("[RUN] 服务已启动，浏览器访问： http://%s" % ip)
+        print("[RUN] 服务已启动，浏览器访问： http://%s:81/stream" % ip)
         cam.stream()                    # 阻塞运行，Ctrl-C 退出
 
 

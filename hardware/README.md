@@ -61,11 +61,11 @@ FARM_ID = 2
 
 步骤：
 
-1. 电脑先启动平台：`cd app && python app.py`；
+1. 电脑先启动平台：`cd app && python app.py`，再执行一次 `python tools/setup_groups.py` 初始化 `Computer微农园` / `SMU微农园` 分组与 `N-REAL` 节点、`S-31~S-35` 传感器；
 2. 用 Thonny 打开 `hardware/sensor/main.py`，保存到 ESP32-S3 根目录并运行；
 3. 串口看到 `[WiFi] 已连接` 和 `[上报] seq=... inserted=...` 即成功；
-4. 平台“设备管理”中 N-01 变为在线，大屏开始出现真实数据；
-5. 平台“灌溉控制”下发启动指令后，节点在 8 秒内轮询到指令并吸合继电器。
+4. 管理端切换到 `SMU微农园`，在“设备管理”中确认节点 `N-REAL` 在线；大屏顶部切换到 `SMU微农园` 即可查看真实节点数据（`Computer微农园` 为电脑模拟器数据源，两者按 `farm_id` 隔离）；
+5. 管理端切换到 `SMU微农园`，在“灌溉控制”下发启动指令后，节点在 8 秒内轮询到指令并吸合继电器。
 
 节点行为：
 
@@ -98,14 +98,14 @@ FARM_ID = 2
 2. 修改 `camera/main.py` 顶部 `SSID` / `PASSWORD`；
 3. 用 Thonny 保存为设备上的 `main.py` 并运行；
 4. LCD 和串口会显示 IP，例如 `192.168.43.10`；
-5. 浏览器打开 `http://192.168.43.10/stream` 能看到实时画面即成功。
+5. 浏览器打开 `http://192.168.43.10:81/stream` 能看到实时画面即成功。
 
 平台接入：
 
-1. 登录平台，进入“视频监控”；
-2. 编辑“微农园全景”，视频流地址填 `http://<摄像头IP>/stream`；
+1. 登录平台并切换到对应微农园（真实摄像头属于 `SMU微农园`），进入“视频监控”；
+2. 编辑 `SMU实景摄像头`（或新增摄像头），视频流地址只填摄像头 IP（如 `192.168.43.10`）或填 `http://<摄像头IP>:81/stream`，平台会自动补全为 81 端口 MJPEG 地址；
 3. 保存后状态变为在线，大屏和工作台出现实时画面；
-4. “抓拍保存”调用 `/capture` 保存 JPEG，“抓拍识别”会抓拍后送入病虫害识别流程。
+4. “抓拍保存”调用 `http://<摄像头IP>/capture`（80 端口）保存 JPEG，“抓拍识别”会抓拍后送入病虫害识别流程。
 
 > ESP32 图传通常只稳定支持一个客户端。大屏和管理端同时打开时，如果画面卡住，先关闭其中一个页面再刷新。
 
@@ -117,29 +117,32 @@ FARM_ID = 2
 | POST | `/api/telemetry/batch` | 批量遥测，按 `node_sn + sensor_code + ts` 去重 |
 | GET | `/api/devices/<node_sn>/commands` | 设备轮询待执行灌溉指令 |
 | POST | `/api/devices/<node_sn>/commands/<task_id>/ack` | 回执：`running` / `done` / `failed` |
-| GET | `http://<摄像头IP>/stream` | MJPEG 实时流 |
-| GET | `http://<摄像头IP>/capture` | 单帧 JPEG |
+| GET | `http://<摄像头IP>:81/stream` | MJPEG 实时流 |
+| GET | `http://<摄像头IP>/capture` | 单帧 JPEG（80 端口） |
 
-遥测示例：
+遥测示例（对应 `hardware/sensor/main.py` 的实际上报格式，无 `ts` 时由服务器写入当前时间）：
 
 ```json
 {
-  "node_sn": "N-01",
-  "farm_id": 1,
+  "node_sn": "N-REAL",
+  "farm_id": 2,
   "seq": 12,
   "measurements": [
-    {"sensor_code": "S-04", "value": 23.5, "ts": "2026-12-01 12:30:00", "quality": 0},
-    {"sensor_code": "S-05", "value": 61.0, "ts": "2026-12-01 12:30:00", "quality": 0},
-    {"sensor_code": "S-02", "value": 45.2, "ts": "2026-12-01 12:30:00", "quality": 0},
-    {"sensor_code": "S-06", "value": 32000, "ts": "2026-12-01 12:30:00", "quality": 0}
+    {"sensor_code": "S-32", "value": 55.2, "quality": 0},
+    {"sensor_code": "S-33", "value": 23.5, "quality": 0},
+    {"sensor_code": "S-34", "value": 61.0, "quality": 0},
+    {"sensor_code": "S-35", "value": 32000, "quality": 0}
   ]
 }
 ```
+
+> 服务器按 `node_sn` 在台账中登记的 `farm_id` 入库（`N-REAL` 属于 `SMU微农园`，`farm_id=2`），响应中的 `inserted` / `skipped` 可直接用于串口调试。
 
 ## 5. 常见问题
 
 - **WiFi 连不上**：ESP32 不支持 5G；校园网常开 AP 隔离，优先用手机热点。
 - **平台连不上**：确认电脑和 ESP32 在同一网段，`SERVER_URL` 用电脑局域网 IP，不是 `127.0.0.1`；防火墙放行 5001。
-- **摄像头画面打不开**：先用浏览器直接访问 `http://<IP>/stream`；能看说明平台地址填错，不能看说明摄像头固件/接线问题。
+- **摄像头画面打不开**：先用浏览器直接访问 `http://<IP>:81/stream` 与 `http://<IP>/capture`；能看说明平台地址填错，不能看说明摄像头固件/接线问题。
+- **大屏看不到真实硬件数据**：确认已执行 `python tools/setup_groups.py`，并在大屏顶部切换到 `SMU微农园`；确认节点 `N-REAL` 的 IP/热点能访问 `SERVER_URL`。
 - **土壤湿度一直是 0 或 100**：重新标定 `SOIL_DRY_RAW` / `SOIL_WET_RAW`。
 - **灌溉没有动作**：确认平台“灌溉控制”里任务状态为待执行，节点在线，继电器接线与高低电平配置正确。

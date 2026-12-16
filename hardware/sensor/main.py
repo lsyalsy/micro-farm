@@ -6,6 +6,9 @@
 
 烧录前修改 WiFi / SERVER_URL / NODE_SN。
 平台默认端口 5001；若改了端口，SERVER_URL 同步修改。
+上报节点 NODE_SN=N-REAL 归属 SMU微农园（farm_id=2），传感器编号 S-31~S-35；
+首次使用前在服务器 app 目录执行 tools/setup_groups.py 完成分组注册，
+大屏顶部切换到 SMU微农园即可查看真实节点数据。
 """
 import gc
 import json
