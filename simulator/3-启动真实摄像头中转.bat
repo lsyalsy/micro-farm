@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-set "PY=D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe"
+if not defined PY set "PY=D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe"
 if not exist "%PY%" set "PY=python"
 set "CAMIP=%~1"
 if "%CAMIP%"=="" set /p CAMIP=请输入 ESP32 摄像头 IP（直接回车默认 192.168.43.10）: 

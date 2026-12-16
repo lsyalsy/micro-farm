@@ -28,7 +28,7 @@ simulator/
 & "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pip install opencv-python-headless
 ```
 
-启动脚本默认使用上面的解释器路径；换机器时修改 `.bat` 中的 `PY`，或设置环境变量 `PY`。
+启动脚本优先使用你本机已设置的环境变量 `PY`；未设置时默认使用上面的路径，若该路径不存在则回退到 `python`。换机器时无需改脚本，先执行 `set PY=你的python.exe完整路径` 再双击启动即可。
 
 ## 快速启动
 

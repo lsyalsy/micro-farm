@@ -161,7 +161,7 @@ $env:TEST_DB_BACKEND="sqlite"
   - 双击 `2-启动frp隧道.bat`：把本机 `8100`（真实摄像头中转）与 `8200~8203`（全景/分区视频）映射到云服务器 `127.0.0.1`，模板已配置 `transport.poolCount = 32`
   - 双击 `3-启动真实摄像头中转.bat`：输入 ESP32 摄像头 IP，启动真实摄像头中转服务
   - 默认平台地址为 `http://8.210.39.250`，可在启动前设置环境变量 `SERVER_URL` 覆盖
-  - 运行环境统一为 `microfarm_env`，启动脚本已内置解释器路径
+  - 运行环境统一为 `microfarm_env`，启动脚本优先使用环境变量 `PY`，默认内置解释器路径，找不到时回退 `python`
 - **frp 内网穿透**：仓库仅保留 `*.toml.example` 模板与 `frps.service`；本地 `frpc.toml`、`frpc.exe`、视频与日志已忽略，使用前按模板填写服务器地址与 token
 
 ## 云端部署

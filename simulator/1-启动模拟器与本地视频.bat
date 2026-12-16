@@ -1,7 +1,7 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-set "PY=D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe"
+if not defined PY set "PY=D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe"
 if not exist "%PY%" set "PY=python"
 if not defined SERVER_URL set "SERVER_URL=http://8.210.39.250"
 echo ============================================================
