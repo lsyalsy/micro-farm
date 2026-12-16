@@ -10,6 +10,9 @@ auth.token = "REPLACE_WITH_YOUR_FRP_TOKEN"
 allowPorts = [
   { single = 8100 },
   { single = 8200 },
+  { single = 8201 },
+  { single = 8202 },
+  { single = 8203 },
 ]
 
 log.to = "console"

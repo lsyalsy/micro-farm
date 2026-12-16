@@ -547,7 +547,7 @@ def ensure_feature_tables(con) -> None:
         try:
             con.execute(stmt)
         except Exception:
-            pass  # SQL Server 等后端可能不支持 IF NOT EXISTS，忽略即可
+            pass  # 表已存在时忽略
 
 
 def trigger_auto_rules(farm_id: int, sensor_code: str, value: float) -> None:
@@ -594,8 +594,8 @@ def trigger_auto_rules(farm_id: int, sensor_code: str, value: float) -> None:
         audit("AUTO_RULE_FIRE", "auto_rule", str(r["rule_id"]), detail=f"{sensor_code}={value}")
 
 
-def get_weather(lat: float, lon: float) -> dict:
-    key = (round(lat, 2), round(lon, 2))
+def get_weather(lat: float, lon: float, farm_id: int | None = None) -> dict:
+    key = (round(lat, 2), round(lon, 2), farm_id)
     hit = _WEATHER_CACHE.get(key)
     if hit and time.time() - hit[0] < (hit[2] if len(hit) > 2 else 600):
         return hit[1]
@@ -621,9 +621,13 @@ def get_weather(lat: float, lon: float) -> dict:
         try:
             for code, key in (("S-04", "temperature_2m"), ("S-05", "relative_humidity_2m"),
                               ("S-13", "precipitation")):
-                row = query_one(
-                    "SELECT r.value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                    "WHERE s.sensor_code=? ORDER BY r.ts DESC LIMIT 1", (code,))
+                sql = ("SELECT r.value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                       "WHERE s.sensor_code=?")
+                args = [code]
+                if farm_id is not None:
+                    sql += " AND r.farm_id=?"
+                    args.append(farm_id)
+                row = query_one(sql + " ORDER BY r.ts DESC LIMIT 1", tuple(args))
                 if row and row["value"] is not None:
                     local[key] = round(float(row["value"]), 1)
         except Exception:
@@ -667,7 +671,7 @@ def build_daily_report(farm_id: int, day: str) -> dict:
                      (farm_id, start, end))
     alarm_new = one("SELECT COUNT(*) AS c FROM alarm WHERE farm_id=? AND created_at>=? AND created_at<?",
                     (farm_id, start, end))
-    alarm_open = one("SELECT COUNT(*) AS c FROM alarm WHERE farm_id=? AND status IN (0,2)", (farm_id,))
+    alarm_open = one("SELECT COUNT(*) AS c FROM alarm WHERE farm_id=? AND status=0", (farm_id,))
     irr = query_one("SELECT COUNT(*) AS c, COALESCE(SUM(duration_sec),0) AS d FROM irrigation_task "
                     "WHERE farm_id=? AND created_at>=? AND created_at<?", (farm_id, start, end))
     rec = one("SELECT COUNT(*) AS c FROM farm_record WHERE farm_id=? AND recorded_at>=? AND recorded_at<?",
@@ -707,6 +711,18 @@ def snapshot_all_cameras(app) -> int:
                 "VALUES (?,?,?,?,?,1)", (cam["camera_id"], filename, ts, ts, len(data)))
         execute("UPDATE camera SET status=1 WHERE camera_id=?", (cam["camera_id"],))
         n += 1
+    # 自动抓拍只保留最近 200 条记录与文件，避免长期运行占用磁盘
+    try:
+        old_rows = query("SELECT record_id, file_path FROM video_record WHERE file_path LIKE 'auto_%' "
+                         "ORDER BY record_id DESC")
+        for old in old_rows[200:]:
+            execute("DELETE FROM video_record WHERE record_id=?", (old["record_id"],))
+            try:
+                (Path(app.config["UPLOAD_DIR"]) / old["file_path"]).unlink(missing_ok=True)
+            except OSError:
+                pass
+    except Exception:
+        pass
     return n
 
 
@@ -715,7 +731,7 @@ _SNAPSHOT_STARTED = False
 
 def _start_snapshot_thread(app) -> None:
     global _SNAPSHOT_STARTED
-    if _SNAPSHOT_STARTED:
+    if _SNAPSHOT_STARTED or app.config.get("TESTING"):
         return
     try:
         interval = int(os.environ.get("SNAPSHOT_INTERVAL", "300") or 0)
@@ -2166,7 +2182,7 @@ def register_routes(app: Flask):
             return fail(40401, "园区不存在", 404)
         lat = farm["latitude"] if farm["latitude"] is not None else 30.67
         lon = farm["longitude"] if farm["longitude"] is not None else 104.06
-        return ok(get_weather(float(lat), float(lon)))
+        return ok(get_weather(float(lat), float(lon), farm_id))
 
     @app.get("/api/report/daily")
     @login_required

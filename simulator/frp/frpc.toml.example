@@ -16,10 +16,31 @@ localIP = "127.0.0.1"
 localPort = 8100
 remotePort = 8100
 
-# Computer微农园 本地视频摄像头服务（电脑上 camera_service.py --source video --listen 8200）
+# Computer微农园 本地视频摄像头服务（8200 全景 + 8201/8202/8203 分区指派）
 [[proxies]]
 name = "video-camera"
 type = "tcp"
 localIP = "127.0.0.1"
 localPort = 8200
 remotePort = 8200
+
+[[proxies]]
+name = "video-zone-a"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8201
+remotePort = 8201
+
+[[proxies]]
+name = "video-zone-b"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8202
+remotePort = 8202
+
+[[proxies]]
+name = "video-zone-c"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8203
+remotePort = 8203
