@@ -1,17 +1,17 @@
 const SENSOR_ORDER = [
-  ["air_temperature", "i-temp"],
-  ["air_humidity", "i-water"],
-  ["soil_temperature", "i-temp"],
-  ["soil_moisture", "i-water"],
-  ["light", "i-sun"],
-  ["wind_speed", "i-wind"],
-  ["wind_direction", "i-wind"],
-  ["soil_ph", "i-leaf"],
-  ["soil_ec", "i-bolt"],
-  ["soil_n", "i-leaf"],
-  ["soil_p", "i-leaf"],
-  ["soil_k", "i-leaf"],
-  ["rainfall", "i-rain"],
+  ["air_temperature", "i-temp", "t-temp"],
+  ["air_humidity", "i-water", "t-water"],
+  ["soil_temperature", "i-temp", "t-temp"],
+  ["soil_moisture", "i-water", "t-water"],
+  ["light", "i-sun", "t-sun"],
+  ["wind_speed", "i-wind", "t-wind"],
+  ["wind_direction", "i-wind", "t-wind"],
+  ["soil_ph", "i-leaf", "t-leaf"],
+  ["soil_ec", "i-bolt", "t-bolt"],
+  ["soil_n", "i-leaf", "t-leaf"],
+  ["soil_p", "i-leaf", "t-leaf"],
+  ["soil_k", "i-leaf", "t-leaf"],
+  ["rainfall", "i-rain", "t-rain"],
 ];
 
 const $ = (id) => document.getElementById(id);
@@ -79,10 +79,10 @@ function renderSummary(s) {
 }
 
 function renderSensors(latest) {
-  $("sensorList").innerHTML = SENSOR_ORDER.map(([key, icon]) => {
+  $("sensorList").innerHTML = SENSOR_ORDER.map(([key, icon, cls]) => {
     const item = latest[key] || {};
     const digits = ["soil_ph", "soil_n", "soil_p", "soil_k"].includes(key) ? 2 : 1;
-    return `<div class="sensor-row">
+    return `<div class="sensor-row ${cls || ""}">
       <span class="sensor-ico"><svg><use href="#${icon}"></use></svg></span>
       <span class="label">${item.name || key}</span>
       <span class="val">${fmt(item.value, digits)}<i>${item.unit || ""}</i></span>
@@ -264,6 +264,17 @@ function traceLine(ctx, pts) {
   ctx.lineTo(last.x, last.y);
 }
 
+function roundRect(ctx, x, y, w, h, r) {
+  const rr = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rr, y);
+  ctx.arcTo(x + w, y, x + w, y + h, rr);
+  ctx.arcTo(x + w, y + h, x, y + h, rr);
+  ctx.arcTo(x, y + h, x, y, rr);
+  ctx.arcTo(x, y, x + w, y, rr);
+  ctx.closePath();
+}
+
 function drawLineChart(canvas, series, colors, leftUnit, rightUnit) {
   const { ctx, w, h } = setupCanvas(canvas);
   ctx.clearRect(0, 0, w, h);
@@ -287,24 +298,25 @@ function drawLineChart(canvas, series, colors, leftUnit, rightUnit) {
   ctx.font = "10.5px Microsoft YaHei";
   for (let i = 0; i <= 5; i++) {
     const y = pad.t + (plotH * i) / 5;
-    ctx.strokeStyle = i === 5 ? "rgba(55,224,213,.20)" : "rgba(55,224,213,.10)";
+    ctx.strokeStyle = i === 5 ? "rgba(148,214,198,.18)" : "rgba(148,214,198,.075)";
     ctx.lineWidth = 1;
     ctx.beginPath();
     ctx.moveTo(pad.l, y);
     ctx.lineTo(w - pad.r, y);
     ctx.stroke();
     const v0 = ranges[0][1] - ((ranges[0][1] - ranges[0][0]) * i) / 5;
-    ctx.fillStyle = colors[0];
+    ctx.fillStyle = "rgba(158,196,188,.85)";
     ctx.textAlign = "right";
     ctx.fillText(v0.toFixed(1), pad.l - 8, y + 3.5);
     if (series[1]) {
       const v1 = ranges[1][1] - ((ranges[1][1] - ranges[1][0]) * i) / 5;
-      ctx.fillStyle = colors[1];
+      ctx.fillStyle = "rgba(158,196,188,.85)";
       ctx.textAlign = "left";
       ctx.fillText(v1.toFixed(1), w - pad.r + 8, y + 3.5);
     }
   }
 
+  const ends = [];
   series.forEach((points, si) => {
     if (!points.length) return;
     const [lo, hi] = ranges[si];
@@ -314,13 +326,10 @@ function drawLineChart(canvas, series, colors, leftUnit, rightUnit) {
     ctx.beginPath();
     traceLine(ctx, pts);
     ctx.strokeStyle = colors[si];
-    ctx.lineWidth = 2.4;
-    ctx.shadowColor = colors[si];
-    ctx.shadowBlur = 9;
+    ctx.lineWidth = 2.3;
     ctx.stroke();
-    ctx.shadowBlur = 0;
     const grad = ctx.createLinearGradient(0, pad.t, 0, pad.t + plotH);
-    grad.addColorStop(0, colors[si] + "30");
+    grad.addColorStop(0, colors[si] + "2e");
     grad.addColorStop(1, colors[si] + "00");
     ctx.beginPath();
     traceLine(ctx, pts);
@@ -329,10 +338,43 @@ function drawLineChart(canvas, series, colors, leftUnit, rightUnit) {
     ctx.closePath();
     ctx.fillStyle = grad;
     ctx.fill();
+    const last = points[points.length - 1];
+    ends.push({ x: pts[pts.length - 1].x, y: y(last.value), value: Number(last.value), color: colors[si],
+      above: !series[1] || si === 0 });
+  });
+
+  // 末端圆点 + 当前值气泡，便于一眼读取最新读数
+  ends.forEach((e) => {
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, 3.2, 0, Math.PI * 2);
+    ctx.fillStyle = e.color;
+    ctx.fill();
+    ctx.beginPath();
+    ctx.arc(e.x, e.y, 5.6, 0, Math.PI * 2);
+    ctx.strokeStyle = e.color + "55";
+    ctx.lineWidth = 1.4;
+    ctx.stroke();
+    const text = e.value.toFixed(1);
+    ctx.font = "600 10px Microsoft YaHei";
+    const tw = ctx.measureText(text).width;
+    const bw = tw + 12;
+    const bh = 17;
+    const bx = Math.max(pad.l - 4, e.x - bw - 8);
+    let by = e.above ? e.y - bh - 8 : e.y + 8;
+    by = Math.max(pad.t + 2, Math.min(pad.t + plotH - bh - 2, by));
+    roundRect(ctx, bx, by, bw, bh, 5);
+    ctx.fillStyle = "rgba(5,24,22,.92)";
+    ctx.fill();
+    ctx.strokeStyle = e.color + "66";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = e.color;
+    ctx.textAlign = "center";
+    ctx.fillText(text, bx + bw / 2, by + 12);
   });
 
   const labels = series[0] || [];
-  ctx.fillStyle = "rgba(126,166,163,.9)";
+  ctx.fillStyle = "rgba(158,196,188,.78)";
   ctx.font = "10.5px Microsoft YaHei";
   ctx.textAlign = "center";
   const ticks = 6;
@@ -341,7 +383,7 @@ function drawLineChart(canvas, series, colors, leftUnit, rightUnit) {
     if (labels[idx]) ctx.fillText((labels[idx].ts || "").slice(11, 16), x(idx), h - 8);
   }
   ctx.textAlign = "left";
-  ctx.fillStyle = "rgba(126,166,163,.75)";
+  ctx.fillStyle = "rgba(158,196,188,.72)";
   ctx.fillText(leftUnit || "", 4, 12);
   if (rightUnit) {
     ctx.textAlign = "right";
@@ -618,9 +660,9 @@ function drawMetricBars(canvas, latest) {
     ctx.fillRect(x + 46, y + rowH * 0.28, barW, rowH * 0.38);
     ctx.fillStyle = i % 2 ? "#55b9ff" : "#2be3d1";
     ctx.fillRect(x + 46, y + rowH * 0.28, Math.max(barW * ratio, 1.5), rowH * 0.38);
-    ctx.fillStyle = "#dcf8f4";
+    ctx.fillStyle = "#e2f8f4";
     ctx.textAlign = "right";
-    ctx.fillText(`${fmt(v, 1)}${unit === "lux" ? "" : ""}`, x + colW - 4, y + rowH * 0.55);
+    ctx.fillText(`${fmt(v, 1)} ${unit === "lux" ? "" : unit}`.trim(), x + colW - 4, y + rowH * 0.55);
   });
 }
 

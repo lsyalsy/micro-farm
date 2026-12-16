@@ -122,6 +122,29 @@ def wait_port_health(port: int, timeout: float = 12.0) -> bool:
         except Exception:
             time.sleep(0.4)
     return False
+
+
+def restore_zone_services(videos_dir: str) -> None:
+    """启动时按 zone_videos.json 自动恢复 A/B/温室 分区视频服务，避免重启后分区摄像头离线。"""
+    zones = load_zone_map()
+    for zone, port in ZONE_PORTS.items():
+        name = zones.get(zone)
+        if not name:
+            continue
+        fp = os.path.join(videos_dir, os.path.basename(name))
+        if not os.path.isfile(fp):
+            print(f"[视频] {ZONE_NAMES[zone]} 之前指派的视频 {name} 不存在，跳过自动恢复")
+            continue
+        if pid_on_port(port) is not None:
+            continue
+        try:
+            start_zone_service(port, fp)
+            if wait_port_health(port):
+                print(f"[视频] {ZONE_NAMES[zone]} 已自动恢复视频 {name}（端口 {port}）")
+            else:
+                print(f"[警告] {ZONE_NAMES[zone]} 分区视频 {name} 启动超时")
+        except Exception as exc:
+            print(f"[警告] {ZONE_NAMES[zone]} 分区视频启动失败：{exc}")
 PANEL_HTML = BASE_DIR / "simulator_panel.html"
 
 # ------------------------------------------------ 节点与传感器映射（对应 Farm 1 初始化数据）
@@ -857,6 +880,7 @@ def run(args) -> None:
             print(f"[视频] 启动自动解码 {os.path.basename(latest)}：{msg}")
         else:
             print(f"[视频] 尚未上传视频（{args.videos_dir} 为空），请在面板中拖拽上传视频")
+        restore_zone_services(args.videos_dir)
     if not args.once and not args.no_panel:
         try:
             panel_server = start_panel(state, args.panel_port, video_manager, args.videos_dir)

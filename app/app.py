@@ -1452,11 +1452,14 @@ def register_routes(app: Flask):
                 "WHERE r.farm_id=? AND s.measure_type=? "
                 "AND r.ts >= datetime('now','localtime','-65 minutes') ORDER BY r.ts", (farm_id, metric))
             trends[metric] = [{"ts": r["ts"], "value": round(r["value"], 2)} for r in rows]
-        rain = query(
-            "SELECT r.ts, r.value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-            "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' ORDER BY r.ts DESC LIMIT 24",
-            (farm_id,))
-        rain = list(reversed([{"ts": r["ts"], "value": round(r["value"], 2)} for r in rain]))
+        # 小时降雨按整点聚合（同一小时内多条采样取平均），避免模拟节点高频上报把柱子刷成分钟级
+        rain_rows = query(
+            "SELECT substr(r.ts,1,13) AS hour, ROUND(AVG(r.value),2) AS value "
+            "FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+            "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' "
+            "AND r.ts >= datetime('now','localtime','-24 hours') "
+            "GROUP BY substr(r.ts,1,13) ORDER BY hour", (farm_id,))
+        rain = [{"ts": f"{r['hour']}:00:00", "value": r["value"]} for r in rain_rows]
         today = datetime.now().strftime("%Y-%m-%d")
         avg_temp = query_one(
             "SELECT ROUND(AVG(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
@@ -1468,10 +1471,13 @@ def register_routes(app: Flask):
             "AND r.ts >= datetime('now','localtime','-60 minutes')", (farm_id,))["v"]
         online = query_one("SELECT COUNT(*) AS c FROM sensor_node WHERE status=1 AND farm_id=?",
                            (farm_id,))["c"]
+        # 近 24 小时降雨量 = 各小时平均降雨量的总和，而不是把所有高频采样值直接相加
         rain_total = query_one(
-            "SELECT ROUND(SUM(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+            "SELECT ROUND(COALESCE(SUM(h.v),0),1) AS v FROM ("
+            "SELECT AVG(r.value) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
             "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' "
-            "AND r.ts >= datetime('now','localtime','-24 hours')", (farm_id,))["v"] or 0
+            "AND r.ts >= datetime('now','localtime','-24 hours') "
+            "GROUP BY substr(r.ts,1,13)) h", (farm_id,))["v"] or 0
         alarms_today = query_one(
             "SELECT COUNT(*) AS c FROM alarm WHERE status=0 AND farm_id=? AND date(created_at)=?",
             (farm_id, today))["c"]
@@ -1506,9 +1512,9 @@ def register_routes(app: Flask):
             "alerts": alerts,
             "cameras": {"total": cam_total, "online": cam_online},
             "system": {
-                "stack": "ESP32-S3 / 电脑模拟节点 + MicroPython/Python + HTTP + Flask + SQLite/SQL Server + Canvas",
+                "stack": "ESP32-S3 / 电脑模拟节点 + MicroPython / Python + HTTP + Flask + SQLite + Canvas",
                 "link": "节点（ESP32 或电脑端同一协议客户端）→ HTTP → Flask → 数据库 → Web 大屏",
-                "period": "采集 10 秒 / 上报 1 分钟",
+                "period": "遥测 10~60 秒 / 心跳 30 秒",
                 "video": f"{cam_total} 路视频接入，当前在线 {cam_online} 路",
             },
             "server_time": now_iso(),
