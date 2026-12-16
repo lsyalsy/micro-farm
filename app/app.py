@@ -1515,10 +1515,11 @@ def register_routes(app: Flask):
             "alerts": alerts,
             "cameras": {"total": cam_total, "online": cam_online},
             "system": {
-                "stack": "ESP32-S3 / 电脑模拟节点 + MicroPython / Python + HTTP + Flask + SQLite + Canvas",
-                "link": "节点（ESP32 或电脑端同一协议客户端）→ HTTP → Flask → 数据库 → Web 大屏",
-                "period": "遥测 10~60 秒 / 心跳 30 秒",
-                "video": f"{cam_total} 路视频接入，当前在线 {cam_online} 路",
+                "stack": "设备端 MicroPython / 电脑端 Python；服务端 Flask + SQLite + gunicorn + nginx；前端原生 JS + Canvas",
+                "link": "传感器/模拟器 → HTTP 遥测与心跳 → Flask 入库；执行器轮询指令并 ACK；摄像头 → 电脑统一视频服务 → frp 隧道 → Flask 拉流 → 浏览器",
+                "period": "电脑模拟：遥测 10s、心跳 30s、指令轮询 5s；ESP32：60s / 30s / 8s；大屏 3s 刷新",
+                "video": f"{cam_total} 路视频配置，当前在线 {cam_online} 路；MJPEG 经 frp 映射到服务器本机",
+                "deploy": "香港 ECS · systemd 守护 · nginx 80 端口 · frps 7000；SQLite 数据文件与 uploads 持久化",
             },
             "server_time": now_iso(),
         })

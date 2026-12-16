@@ -171,10 +171,14 @@ a.ghost-btn{text-decoration:none;display:inline-flex;align-items:center}
 .system-line p{margin:3px 0 0;font-size:10.5px;color:#b9dcd5;line-height:1.5}
 
 /* ---------------- 底部扩展图表 ---------------- */
-.extra-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px;margin-top:2px}
-.extra-panel{height:212px;flex:0 0 auto}
+.extra-grid{display:grid;gap:12px;margin-top:2px}
+.priority-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+.secondary-grid{grid-template-columns:repeat(5,minmax(0,1fr))}
+.extra-panel{height:236px;flex:0 0 auto}
+.secondary-grid .extra-panel{height:204px}
 .extra-panel canvas{flex:1;width:100%;min-height:0;display:block;padding:3px 10px 6px}
 .extra-panel .panel-head{flex-basis:34px}
+.priority-grid .panel-head h2{font-size:13px}
 
 /* ---------------- 浮动提示 ---------------- */
 .toast{position:fixed;right:328px;bottom:16px;width:262px;padding:11px 13px;border-radius:10px;border:1px solid var(--line2);background:linear-gradient(160deg,rgba(12,42,38,.97),rgba(6,24,22,.97));
@@ -203,7 +207,9 @@ a.ghost-btn{text-decoration:none;display:inline-flex;align-items:center}
   .main-grid{grid-template-columns:252px minmax(0,1fr) 264px;gap:10px}
   .summary-card{padding:0 12px;gap:9px}
   .summary-card strong{font-size:21px}
-  .extra-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .priority-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .priority-grid .extra-panel:last-child{grid-column:1/-1}
+  .secondary-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
   .toast{right:286px}
   .clock #clockDate{display:none}
   .brand-text p{display:none}
@@ -216,8 +222,9 @@ a.ghost-btn{text-decoration:none;display:inline-flex;align-items:center}
   .toast{right:16px}
   .summary-row{grid-template-columns:repeat(2,1fr);flex-basis:auto}
   .main-grid{grid-template-columns:1fr;display:flex;flex-direction:column;height:auto;min-height:0}
-  .extra-grid{grid-template-columns:1fr 1fr}
-  .center{grid-template-rows:230px 250px 210px}
+  .priority-grid,.secondary-grid{grid-template-columns:1fr 1fr}
+  .priority-grid .extra-panel:last-child{grid-column:auto}
+  .center{grid-template-rows:230px 250px 230px}
   .left,.right{display:grid;grid-template-columns:1fr 1fr;gap:10px}
   .sensor-panel{grid-column:1}
   .alert-panel{grid-column:2}

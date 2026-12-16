@@ -142,6 +142,7 @@ function renderDevice(device, system) {
     $("sysLink").textContent = system.link;
     $("sysPeriod").textContent = system.period;
     $("sysVideo").textContent = system.video;
+    if ($("sysDeploy")) $("sysDeploy").textContent = system.deploy || "--";
   }
 }
 
