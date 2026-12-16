@@ -19,7 +19,9 @@ import os
 import random
 import secrets
 import socket
+import json
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -29,7 +31,7 @@ from functools import wraps
 from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-from flask import (Flask, Response, g, jsonify, redirect, render_template,
+from flask import (Flask, Response, current_app, g, jsonify, redirect, render_template,
                    request, send_from_directory, session, stream_with_context,
                    url_for)
 from flask.json.provider import DefaultJSONProvider
@@ -136,13 +138,15 @@ def create_app(config: dict | None = None) -> Flask:
     Path(app.config["UPLOAD_DIR"]).mkdir(parents=True, exist_ok=True)
     init_db(app.config, app.config["CAMERA_STREAM_URL"])
     register_routes(app)
+    _start_snapshot_thread(app)
     return app
 
 
 # ------------------------------------------------------------------ 数据库
 def get_db() -> dbx.Connection:
     if "db" not in g:
-        g.db = dbx.connect(g.app.config)
+        cfg = getattr(getattr(g, "app", None), "config", None) or current_app.config
+        g.db = dbx.connect(cfg)
     return g.db
 
 
@@ -482,9 +486,262 @@ def init_db(config: dict, camera_url: str | None = None) -> None:
         ensure_screen_data(con)
         ensure_camera_data(con, camera_url or os.environ.get("CAMERA_STREAM_URL", "http://192.168.43.10/stream"))
         normalize_camera_urls(con)
+        ensure_feature_tables(con)
         con.commit()
     finally:
         con.close()
+
+
+
+FEATURE_SCHEMA = [
+    """CREATE TABLE IF NOT EXISTS crop_batch (
+        batch_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        farm_id INTEGER NOT NULL DEFAULT 1,
+        name TEXT NOT NULL,
+        variety TEXT,
+        plot TEXT,
+        area REAL,
+        planted_on TEXT,
+        expected_harvest TEXT,
+        status TEXT NOT NULL DEFAULT 'growing',
+        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    )""",
+    """CREATE TABLE IF NOT EXISTS farm_record (
+        record_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        farm_id INTEGER NOT NULL DEFAULT 1,
+        batch_id INTEGER,
+        record_type TEXT NOT NULL,
+        detail TEXT,
+        operator_id INTEGER,
+        recorded_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    )""",
+    """CREATE TABLE IF NOT EXISTS auto_rule (
+        rule_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        farm_id INTEGER NOT NULL DEFAULT 1,
+        name TEXT NOT NULL,
+        sensor_code TEXT NOT NULL,
+        op TEXT NOT NULL DEFAULT '<',
+        threshold REAL NOT NULL,
+        duration_sec INTEGER NOT NULL DEFAULT 300,
+        cooldown_sec INTEGER NOT NULL DEFAULT 1800,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        last_fired_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    )""",
+    """CREATE TABLE IF NOT EXISTS notification (
+        notice_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        farm_id INTEGER NOT NULL DEFAULT 1,
+        title TEXT NOT NULL,
+        body TEXT,
+        level TEXT DEFAULT 'info',
+        read_at TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now', 'localtime'))
+    )""",
+]
+
+_WEATHER_CACHE: dict = {}
+
+
+def ensure_feature_tables(con) -> None:
+    for stmt in FEATURE_SCHEMA:
+        try:
+            con.execute(stmt)
+        except Exception:
+            pass  # SQL Server 等后端可能不支持 IF NOT EXISTS，忽略即可
+
+
+def trigger_auto_rules(farm_id: int, sensor_code: str, value: float) -> None:
+    """遥测入库后检查自动规则：命中且未冷却 → 自动下发灌溉指令 + 通知。"""
+    try:
+        rules = query("SELECT * FROM auto_rule WHERE farm_id=? AND sensor_code=? AND enabled=1",
+                      (farm_id, sensor_code))
+    except Exception:
+        return
+    for r in rules:
+        try:
+            hit = value < float(r["threshold"]) if r["op"] == "<" else value > float(r["threshold"])
+        except Exception:
+            continue
+        if not hit:
+            continue
+        if r["last_fired_at"]:
+            try:
+                if datetime.now() - parse_dt(r["last_fired_at"]) < timedelta(seconds=int(r["cooldown_sec"])):
+                    continue
+            except Exception:
+                pass
+        gw = query_one("SELECT * FROM gateway WHERE farm_id=? AND status=1 ORDER BY gateway_id LIMIT 1",
+                       (farm_id,))
+        if not gw:
+            continue
+        if gw["last_heartbeat"] and parse_dt(gw["last_heartbeat"]) < datetime.now() - timedelta(seconds=90):
+            continue
+        farm = query_one("SELECT owner_id FROM farm WHERE farm_id=?", (farm_id,))
+        operator = farm["owner_id"] if (farm and farm["owner_id"]) else 1
+        nonce = f"auto-{r['rule_id']}-{int(time.time() * 1000)}"
+        try:
+            execute(
+                "INSERT INTO irrigation_task (farm_id, gateway_id, action, duration_sec, operator_id, "
+                "status, nonce, started_at) VALUES (?,?,?,?,?,?,?,?)",
+                (farm_id, gw["gateway_id"], "start", int(r["duration_sec"]), operator, 0, nonce, None))
+        except Exception:
+            continue
+        execute("UPDATE auto_rule SET last_fired_at=? WHERE rule_id=?", (now_iso(), r["rule_id"]))
+        execute("INSERT INTO notification (farm_id, title, body, level) VALUES (?,?,?,?)",
+                (farm_id, "自动规则触发",
+                 f"规则「{r['name']}」命中：{sensor_code} = {round(value, 2)}（{r['op']} {r['threshold']}），"
+                 f"已自动下发灌溉 {r['duration_sec']} 秒", "warn"))
+        audit("AUTO_RULE_FIRE", "auto_rule", str(r["rule_id"]), detail=f"{sensor_code}={value}")
+
+
+def get_weather(lat: float, lon: float) -> dict:
+    key = (round(lat, 2), round(lon, 2))
+    hit = _WEATHER_CACHE.get(key)
+    if hit and time.time() - hit[0] < (hit[2] if len(hit) > 2 else 600):
+        return hit[1]
+    url = ("https://api.open-meteo.com/v1/forecast?latitude={lat}&longitude={lon}"
+           "&current=temperature_2m,relative_humidity_2m,wind_speed_10m,precipitation,weather_code"
+           "&daily=temperature_2m_max,temperature_2m_min,precipitation_probability_max"
+           "&timezone=auto&forecast_days=3").format(lat=lat, lon=lon)
+    last_exc = None
+    payload = None
+    for _attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "MicroFarm/1.0"})
+            with urllib.request.urlopen(req, timeout=6) as r:
+                raw = json.loads(r.read().decode("utf-8"))
+            payload = {"ok": True, "source": "open-meteo", "lat": lat, "lon": lon,
+                       "current": raw.get("current", {}), "daily": raw.get("daily", {})}
+            break
+        except Exception as exc:
+            last_exc = exc
+            time.sleep(0.6)
+    if payload is None:
+        local = {}
+        try:
+            for code, key in (("S-04", "temperature_2m"), ("S-05", "relative_humidity_2m"),
+                              ("S-13", "precipitation")):
+                row = query_one(
+                    "SELECT r.value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                    "WHERE s.sensor_code=? ORDER BY r.ts DESC LIMIT 1", (code,))
+                if row and row["value"] is not None:
+                    local[key] = round(float(row["value"]), 1)
+        except Exception:
+            pass
+        payload = {"ok": False, "error": f"天气服务暂不可用：{last_exc}",
+                   "fallback": "local-sensors", "local": local}
+    # 成功缓存 10 分钟，失败只缓存 1 分钟（便于下次重试）
+    _WEATHER_CACHE[key] = (time.time(), payload, 600 if payload.get("ok") else 60)
+    return payload
+
+
+def build_daily_report(farm_id: int, day: str) -> dict:
+    try:
+        d = date.fromisoformat(day)
+    except ValueError:
+        d = date.today()
+        day = d.isoformat()
+    start = f"{day} 00:00:00"
+    end = f"{(d + timedelta(days=1)).isoformat()} 00:00:00"
+    rows = query(
+        "SELECT s.sensor_code, s.measure_type, s.unit, COUNT(*) AS c, AVG(r.value) AS avg_v, "
+        "MIN(r.value) AS min_v, MAX(r.value) AS max_v FROM reading r "
+        "JOIN sensor s ON s.sensor_id=r.sensor_id "
+        "WHERE r.farm_id=? AND r.ts>=? AND r.ts<? AND r.quality<>2 GROUP BY s.sensor_code",
+        (farm_id, start, end))
+    sensors = []
+    for r in rows:
+        name = SCREEN_METRICS.get(r["measure_type"], (r["sensor_code"], r["unit"]))[0]
+        sensors.append({
+            "code": r["sensor_code"], "name": name, "unit": r["unit"] or "",
+            "count": int(r["c"]),
+            "avg": round(float(r["avg_v"] or 0), 2), "min": round(float(r["min_v"] or 0), 2),
+            "max": round(float(r["max_v"] or 0), 2),
+        })
+
+    def one(sql, args):
+        row = query_one(sql, args)
+        return int(row["c"]) if row and row["c"] is not None else 0
+
+    total_read = one("SELECT COUNT(*) AS c FROM reading WHERE farm_id=? AND ts>=? AND ts<?",
+                     (farm_id, start, end))
+    alarm_new = one("SELECT COUNT(*) AS c FROM alarm WHERE farm_id=? AND created_at>=? AND created_at<?",
+                    (farm_id, start, end))
+    alarm_open = one("SELECT COUNT(*) AS c FROM alarm WHERE farm_id=? AND status IN (0,2)", (farm_id,))
+    irr = query_one("SELECT COUNT(*) AS c, COALESCE(SUM(duration_sec),0) AS d FROM irrigation_task "
+                    "WHERE farm_id=? AND created_at>=? AND created_at<?", (farm_id, start, end))
+    rec = one("SELECT COUNT(*) AS c FROM farm_record WHERE farm_id=? AND recorded_at>=? AND recorded_at<?",
+              (farm_id, start, end))
+    rules = one("SELECT COUNT(*) AS c FROM auto_rule WHERE farm_id=? AND enabled=1", (farm_id,))
+    online = one("SELECT COUNT(*) AS c FROM sensor_node WHERE farm_id=? AND status=1", (farm_id,))
+    return {
+        "date": day,
+        "summary": {
+            "读数条数": total_read,
+            "当日新增告警": alarm_new,
+            "未处理告警": alarm_open,
+            "灌溉任务数": int(irr["c"] or 0) if irr else 0,
+            "灌溉总时长(秒)": int(irr["d"] or 0) if irr else 0,
+            "农事记录数": rec,
+            "启用自动规则": rules,
+            "在线节点": online,
+        },
+        "sensors": sensors,
+    }
+
+
+def snapshot_all_cameras(app) -> int:
+    """给所有已配置摄像头各抓一帧，写入视频记录。返回成功张数。"""
+    rows = query("SELECT * FROM camera WHERE stream_url IS NOT NULL AND stream_url <> ''")
+    n = 0
+    for cam in rows:
+        try:
+            data, ctype = fetch_camera_image(cam)
+        except Exception:
+            continue
+        ext = ".png" if "png" in ctype else ".jpg"
+        filename = f"auto_{cam['camera_id']}_{datetime.now():%Y%m%d%H%M%S}{ext}"
+        (Path(app.config["UPLOAD_DIR"]) / filename).write_bytes(data)
+        ts = now_iso()
+        execute("INSERT INTO video_record (camera_id, file_path, start_time, end_time, file_size, status) "
+                "VALUES (?,?,?,?,?,1)", (cam["camera_id"], filename, ts, ts, len(data)))
+        execute("UPDATE camera SET status=1 WHERE camera_id=?", (cam["camera_id"],))
+        n += 1
+    return n
+
+
+_SNAPSHOT_STARTED = False
+
+
+def _start_snapshot_thread(app) -> None:
+    global _SNAPSHOT_STARTED
+    if _SNAPSHOT_STARTED:
+        return
+    try:
+        interval = int(os.environ.get("SNAPSHOT_INTERVAL", "300") or 0)
+    except ValueError:
+        interval = 300
+    if interval <= 0:
+        return
+    _SNAPSHOT_STARTED = True
+
+    def loop():
+        time.sleep(20)
+        while True:
+            status = {"last_run": datetime.now().isoformat(timespec="seconds"), "count": 0, "error": ""}
+            try:
+                with app.app_context():
+                    status["count"] = snapshot_all_cameras(app)
+            except Exception as exc:
+                status["error"] = repr(exc)
+            try:
+                with open(BASE_DIR / "_snapshot_status.json", "w", encoding="utf-8") as f:
+                    json.dump(status, f, ensure_ascii=False)
+            except Exception:
+                pass
+            time.sleep(interval)
+
+    threading.Thread(target=loop, name="farm-snapshot", daemon=True).start()
 
 
 # ------------------------------------------------------------------ 鉴权
@@ -1580,6 +1837,7 @@ def register_routes(app: Flask):
             skipped += 0 if cur.rowcount else 1
             if cur.rowcount and quality != 2:
                 evaluate_threshold(node["farm_id"], sensor, node["node_id"], value, ts)
+                trigger_auto_rules(node["farm_id"], sensor["sensor_code"], value)
         execute("UPDATE sensor_node SET status=1, battery=COALESCE(?, battery), rssi=COALESCE(?, rssi), "
                 "last_heartbeat=? WHERE node_id=?",
                 (body.get("battery"), body.get("rssi"), now_iso(), node["node_id"]))
@@ -1765,6 +2023,182 @@ def register_routes(app: Flask):
                      "LEFT JOIN camera c ON c.camera_id=p.camera_id "
                      "WHERE p.farm_id=? ORDER BY p.report_id DESC LIMIT 100", (farm_id,))
         return ok([{**dict(r), "image_url": f"/uploads/{r['image_path']}"} for r in rows])
+
+
+    # ---------------- 农事扩展：批次 / 记录 / 自动规则 / 通知 / 天气 / 日报 / 抓拍
+    @app.get("/ops")
+    def ops_page():
+        if not session.get("user_id"):
+            return redirect("/login")
+        return render_template("ops.html")
+
+    @app.get("/api/crops")
+    @login_required
+    def api_crops():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        rows = query("SELECT * FROM crop_batch WHERE farm_id=? ORDER BY batch_id DESC", (farm_id,))
+        return ok([dict(r) for r in rows])
+
+    @app.post("/api/crops")
+    @require_permission("farm:edit")
+    def api_create_crop():
+        body = request.get_json(silent=True) or {}
+        name = (body.get("name") or "").strip()
+        if not name:
+            return fail(42201, "批次名称必填", 422)
+        try:
+            area = float(body.get("area")) if body.get("area") not in (None, "") else None
+        except (TypeError, ValueError):
+            return fail(42201, "面积格式不正确", 422)
+        bid = execute(
+            "INSERT INTO crop_batch (farm_id, name, variety, plot, area, planted_on, expected_harvest, status) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (int(body.get("farm_id", 1)), name, (body.get("variety") or "").strip(),
+             (body.get("plot") or "").strip(), area,
+             (body.get("planted_on") or "").strip() or None,
+             (body.get("expected_harvest") or "").strip() or None,
+             (body.get("status") or "growing").strip()))
+        audit("CROP_CREATE", "crop_batch", str(bid))
+        return ok({"batch_id": bid})
+
+    @app.delete("/api/crops/<int:batch_id>")
+    @require_permission("farm:edit")
+    def api_delete_crop(batch_id):
+        execute("DELETE FROM crop_batch WHERE batch_id=?", (batch_id,))
+        audit("CROP_DELETE", "crop_batch", str(batch_id))
+        return ok({"batch_id": batch_id})
+
+    @app.get("/api/records")
+    @login_required
+    def api_records():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        rows = query("SELECT r.*, u.name AS operator_name, c.name AS batch_name FROM farm_record r "
+                     "LEFT JOIN sys_user u ON u.user_id=r.operator_id "
+                     "LEFT JOIN crop_batch c ON c.batch_id=r.batch_id "
+                     "WHERE r.farm_id=? ORDER BY r.record_id DESC LIMIT 100", (farm_id,))
+        return ok([dict(r) for r in rows])
+
+    @app.post("/api/records")
+    @require_permission("farm:edit")
+    def api_create_record():
+        body = request.get_json(silent=True) or {}
+        rtype = (body.get("record_type") or "其他").strip()
+        detail = (body.get("detail") or "").strip()
+        if not detail:
+            return fail(42201, "记录内容必填", 422)
+        rid = execute(
+            "INSERT INTO farm_record (farm_id, batch_id, record_type, detail, operator_id) VALUES (?,?,?,?,?)",
+            (int(body.get("farm_id", 1)), body.get("batch_id") or None, rtype, detail, session["user_id"]))
+        audit("FARM_RECORD_CREATE", "farm_record", str(rid))
+        return ok({"record_id": rid})
+
+    @app.get("/api/rules")
+    @login_required
+    def api_rules():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        rows = query("SELECT * FROM auto_rule WHERE farm_id=? ORDER BY rule_id DESC", (farm_id,))
+        return ok([dict(r) for r in rows])
+
+    @app.post("/api/rules")
+    @require_permission("farm:edit")
+    def api_create_rule():
+        body = request.get_json(silent=True) or {}
+        name = (body.get("name") or "").strip()
+        sensor_code = (body.get("sensor_code") or "").strip()
+        op = body.get("op") or "<"
+        try:
+            threshold = float(body.get("threshold"))
+            duration = int(body.get("duration_sec") or 300)
+            cooldown = int(body.get("cooldown_sec") or 1800)
+        except (TypeError, ValueError):
+            return fail(42201, "阈值/时长格式不正确", 422)
+        if not name or not sensor_code or op not in ("<", ">"):
+            return fail(42201, "名称、传感器、比较符必填", 422)
+        if not query_one("SELECT 1 FROM sensor WHERE sensor_code=?", (sensor_code,)):
+            return fail(42201, "传感器编号不存在", 422)
+        if not 1 <= duration <= 3600 or cooldown < 30:
+            return fail(42201, "灌溉时长 1~3600 秒，冷却时间至少 30 秒", 422)
+        rid = execute(
+            "INSERT INTO auto_rule (farm_id, name, sensor_code, op, threshold, duration_sec, cooldown_sec) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (int(body.get("farm_id", 1)), name, sensor_code, op, threshold, duration, cooldown))
+        audit("AUTO_RULE_CREATE", "auto_rule", str(rid))
+        return ok({"rule_id": rid})
+
+    @app.put("/api/rules/<int:rule_id>")
+    @require_permission("farm:edit")
+    def api_update_rule(rule_id):
+        rule = query_one("SELECT * FROM auto_rule WHERE rule_id=?", (rule_id,))
+        if not rule:
+            return fail(40401, "规则不存在", 404)
+        body = request.get_json(silent=True) or {}
+        enabled = int(body.get("enabled", rule["enabled"]))
+        execute("UPDATE auto_rule SET enabled=? WHERE rule_id=?", (enabled, rule_id))
+        audit("AUTO_RULE_UPDATE", "auto_rule", str(rule_id), detail=f"enabled={enabled}")
+        return ok({"rule_id": rule_id, "enabled": enabled})
+
+    @app.delete("/api/rules/<int:rule_id>")
+    @require_permission("farm:edit")
+    def api_delete_rule(rule_id):
+        execute("DELETE FROM auto_rule WHERE rule_id=?", (rule_id,))
+        audit("AUTO_RULE_DELETE", "auto_rule", str(rule_id))
+        return ok({"rule_id": rule_id})
+
+    @app.get("/api/notifications")
+    @login_required
+    def api_notifications():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        rows = query("SELECT * FROM notification WHERE farm_id=? ORDER BY notice_id DESC LIMIT 50", (farm_id,))
+        return ok([dict(r) for r in rows])
+
+    @app.post("/api/notifications/<int:notice_id>/read")
+    @login_required
+    def api_read_notification(notice_id):
+        execute("UPDATE notification SET read_at=? WHERE notice_id=?", (now_iso(), notice_id))
+        return ok({"notice_id": notice_id})
+
+    @app.get("/api/weather")
+    @login_required
+    def api_weather():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        farm = query_one("SELECT * FROM farm WHERE farm_id=?", (farm_id,))
+        if not farm:
+            return fail(40401, "园区不存在", 404)
+        lat = farm["latitude"] if farm["latitude"] is not None else 30.67
+        lon = farm["longitude"] if farm["longitude"] is not None else 104.06
+        return ok(get_weather(float(lat), float(lon)))
+
+    @app.get("/api/report/daily")
+    @login_required
+    def api_report_daily():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        day = (request.args.get("date") or date.today().isoformat()).strip()
+        return ok(build_daily_report(farm_id, day))
+
+    @app.get("/api/report/daily.csv")
+    @login_required
+    def api_report_daily_csv():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        day = (request.args.get("date") or date.today().isoformat()).strip()
+        rep = build_daily_report(farm_id, day)
+        buf = io.StringIO()
+        w = csv.writer(buf)
+        w.writerow(["统计日期", day])
+        w.writerow(["指标", "数值"])
+        for k, v in rep.get("summary", {}).items():
+            w.writerow([k, v])
+        w.writerow([])
+        w.writerow(["传感器", "单位", "条数", "平均", "最小", "最大"])
+        for item in rep.get("sensors", []):
+            w.writerow([item["name"], item["unit"], item["count"], item["avg"], item["min"], item["max"]])
+        out = buf.getvalue().encode("utf-8-sig")
+        return Response(out, mimetype="text/csv",
+                        headers={"Content-Disposition": f"attachment; filename=farm_report_{day}.csv"})
+
+    @app.post("/api/snapshots/now")
+    @require_permission("video:view")
+    def api_snapshots_now():
+        return ok({"count": snapshot_all_cameras(app)})
 
     # ---------------- 审计
     @app.get("/api/audit-logs")

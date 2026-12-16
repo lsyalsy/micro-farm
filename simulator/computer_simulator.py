@@ -23,6 +23,8 @@ import math
 import os
 import random
 import re
+import subprocess
+import sys
 import threading
 import time
 import urllib.error
@@ -35,6 +37,62 @@ from urllib.parse import parse_qs, urlparse
 import camera_service
 
 BASE_DIR = Path(__file__).resolve().parent
+ZONE_PORTS = {"a": 8201, "b": 8202, "c": 8203}
+ZONE_NAMES = {"a": "A区种植区", "b": "B区种植区", "c": "温室育苗区"}
+ZONE_FILE = os.path.join(str(BASE_DIR), "zone_videos.json")
+
+
+def load_zone_map() -> dict:
+    try:
+        with open(ZONE_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+
+def save_zone_map(m: dict) -> None:
+    try:
+        with open(ZONE_FILE, "w", encoding="utf-8") as f:
+            json.dump(m, f, ensure_ascii=False, indent=1)
+    except Exception:
+        pass
+
+
+def pid_on_port(port: int):
+    """通过 PowerShell 找监听指定端口的 PID（找不到返回 None）。"""
+    try:
+        out = subprocess.run(
+            ["powershell", "-NoProfile", "-Command",
+             f"(Get-NetTCPConnection -LocalPort {int(port)} -State Listen -ErrorAction SilentlyContinue "
+             f"| Select-Object -First 1).OwningProcess"],
+            capture_output=True, text=True, timeout=20)
+        t = (out.stdout or "").strip()
+        return int(t) if t.isdigit() else None
+    except Exception:
+        return None
+
+
+def start_zone_service(port: int, video_path: str):
+    args = [sys.executable, os.path.join(str(BASE_DIR), "camera_service.py"),
+            "--source", "video", "--video", video_path, "--listen", str(port)]
+    kw = {"cwd": str(BASE_DIR), "stdout": open(os.path.join(str(BASE_DIR), f"_cam_{port}.log"),
+                                               "a", encoding="utf-8"), "stderr": subprocess.STDOUT}
+    if os.name == "nt":
+        kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+    return subprocess.Popen(args, **kw)
+
+
+def wait_port_health(port: int, timeout: float = 12.0) -> bool:
+    import urllib.request as _u
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        try:
+            with _u.urlopen(f"http://127.0.0.1:{port}/health", timeout=1) as r:
+                if r.status == 200:
+                    return True
+        except Exception:
+            time.sleep(0.4)
+    return False
 PANEL_HTML = BASE_DIR / "simulator_panel.html"
 
 # ------------------------------------------------ 节点与传感器映射（对应 Farm 1 初始化数据）
@@ -554,6 +612,24 @@ class PanelHandler(BaseHTTPRequestHandler):
             else:
                 self._json({"ok": True, "data": self.video_manager.state()})
             return
+        if path == "/api/video/list":
+            files = []
+            try:
+                for f in sorted(os.listdir(self.videos_dir)):
+                    if f.startswith("."):
+                        continue
+                    if os.path.splitext(f)[1].lower() not in camera_service.VIDEO_EXTS:
+                        continue
+                    fp = os.path.join(self.videos_dir, f)
+                    files.append({"name": f, "size": os.path.getsize(fp)})
+            except OSError:
+                pass
+            self._json({"ok": True, "files": files})
+            return
+        if path == "/api/video/zones":
+            self._json({"ok": True, "zones": load_zone_map(), "ports": ZONE_PORTS,
+                        "names": ZONE_NAMES})
+            return
         if path == "/api/video/frame":
             jpg = self.video_manager.snapshot() if self.video_manager else None
             if jpg is None:
@@ -616,6 +692,56 @@ class PanelHandler(BaseHTTPRequestHandler):
             return
         body = self._read_json()
         state = self.state
+        if path == "/api/video/load":
+            name = os.path.basename(str(body.get("name") or ""))
+            fp = os.path.join(self.videos_dir, name)
+            if self.video_manager is None:
+                self._json({"ok": False, "message": "视频服务未启动"}, 400)
+                return
+            if not name or not os.path.exists(fp):
+                self._json({"ok": False, "message": "找不到视频文件"}, 404)
+                return
+            ok, msg = self.video_manager.load(fp, name, os.path.getsize(fp))
+            self._json({"ok": ok, "message": msg, "data": self.video_manager.state()},
+                       200 if ok else 400)
+            return
+        if path == "/api/video/assign":
+            name = os.path.basename(str(body.get("name") or ""))
+            zone = str(body.get("zone") or "main")
+            fp = os.path.join(self.videos_dir, name)
+            if not name or not os.path.exists(fp):
+                self._json({"ok": False, "message": "找不到视频文件"}, 404)
+                return
+            if zone == "main":
+                if self.video_manager is None:
+                    self._json({"ok": False, "message": "视频服务未启动"}, 400)
+                    return
+                ok, msg = self.video_manager.load(fp, name, os.path.getsize(fp))
+                self._json({"ok": ok, "message": "全景：已载入" if ok else msg,
+                            "data": self.video_manager.state()}, 200 if ok else 400)
+                return
+            if zone not in ZONE_PORTS:
+                self._json({"ok": False, "message": "未知分区"}, 400)
+                return
+            port = ZONE_PORTS[zone]
+            old = pid_on_port(port)
+            if old:
+                subprocess.run(["taskkill", "/F", "/PID", str(old)], capture_output=True, timeout=10)
+                time.sleep(1.0)
+            try:
+                start_zone_service(port, fp)
+            except Exception as exc:
+                self._json({"ok": False, "message": f"启动分区视频服务失败：{exc}"}, 500)
+                return
+            ok = wait_port_health(port)
+            if ok:
+                m = load_zone_map()
+                m[zone] = name
+                save_zone_map(m)
+            self._json({"ok": ok,
+                        "message": f"{ZONE_NAMES[zone]}：已切换视频 {name}" if ok else "视频服务启动超时，请查看日志",
+                        "zones": load_zone_map()}, 200 if ok else 500)
+            return
         if path == "/api/sensor":
             code = str(body.get("code") or "")
             mode = str(body.get("mode") or "auto")
