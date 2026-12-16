@@ -1,0 +1,138 @@
+# 硬件端说明（ESP32-S3）
+
+本目录包含两部分代码：
+
+| 目录 | 作用 | 运行方式 |
+|---|---|---|
+| `main.py` | 传感器节点：DHT11、土壤湿度、光照、继电器、断网缓存、指令轮询 | Thonny 上传到传感器板运行 |
+| `camera/main.py` | 摄像头节点：OV2640 + ST7789 图传，提供 `/stream` 与 `/capture` | Thonny 上传到摄像头板运行 |
+
+> 摄像头代码里的 `cam.stream()` 是阻塞式 HTTP 图传服务，不能和传感器采集循环跑在同一块板子上。
+> 推荐用两块 ESP32-S3：一块接传感器，一块接摄像头；只有一块板时，二选一烧录。
+
+## 1. 传感器节点接线
+
+| 模块 | 模块引脚 | ESP32-S3 |
+|---|---|---|
+| DHT11 温湿度 | VCC | 3V3 |
+| DHT11 温湿度 | DATA | GPIO13 |
+| DHT11 温湿度 | GND | GND |
+| 土壤湿度 | VCC | 3V3 |
+| 土壤湿度 | AO | GPIO4（ADC） |
+| 土壤湿度 | GND | GND |
+| 光照模块 | VCC | 3V3 |
+| 光照模块 | AO | GPIO5（ADC） |
+| 光照模块 | GND | GND |
+| 继电器/电磁阀 | IN | GPIO6 |
+| 继电器/电磁阀 | VCC | 5V |
+| 继电器/电磁阀 | GND | GND |
+| 板载 WS2812 | — | GPIO48（板载，无需接线） |
+| DS18B20（可选） | DQ | GPIO15（需 4.7k 上拉到 3V3） |
+
+注意：
+
+- 所有传感器禁止接 5V 信号到 ESP32 引脚，只能接 3.3V 逻辑。
+- 继电器为低电平触发，代码中 `RELAY_ACTIVE_LOW = True`；如果模块是高电平触发，改为 `False`。
+- 土壤湿度是模拟量，必须按实际探头修改 `SOIL_DRY_RAW` 与 `SOIL_WET_RAW`：
+  - 探头放在空气中读一次 ADC，填入 `SOIL_DRY_RAW`；
+  - 探头浸在水中读一次 ADC，填入 `SOIL_WET_RAW`。
+
+## 2. 传感器节点配置与烧录
+
+修改 `main.py` 顶部：
+
+```python
+WIFI_SSID = "手机热点名称"        # 仅支持 2.4G
+WIFI_PASSWORD = "热点密码"
+SERVER_URL = "http://YOUR_SERVER_IP"   # 云服务器公网地址（走 nginx 80 端口）
+NODE_SN = "N-REAL"                   # 真实节点，属于 SMU微农园（farm_id=2）
+FARM_ID = 2
+```
+
+> 真实节点在 `SMU微农园` 下使用独立传感器编号 `S-31~S-35`（土壤温度/土壤湿度/空气温度/空气湿度/光照），由上一级 `SENSOR_CODE` 映射表配置，避免和 Computer微农园（N-01~N-03，S-01~S-14）数据混在一起。
+> 固件上报的测量项**不带 `ts`**，由服务器统一用当前时间入库，避免 ESP32 没有 RTC/NTP 导致时间戳变成 2000 年。
+
+步骤：
+
+1. 电脑先启动平台：`cd app && python app.py`；
+2. 用 Thonny 打开 `hardware/main.py`，保存到 ESP32-S3 根目录并运行；
+3. 串口看到 `[WiFi] 已连接` 和 `[上报] seq=... inserted=...` 即成功；
+4. 平台“设备管理”中 N-01 变为在线，大屏开始出现真实数据；
+5. 平台“灌溉控制”下发启动指令后，节点在 8 秒内轮询到指令并吸合继电器。
+
+节点行为：
+
+- 每 30 秒心跳，每 60 秒采集并上报；
+- 断网时最多缓存 120 批数据，恢复后按顺序补传；
+- 灌溉到时自动关闭继电器并回执 `done`；
+- 板载 RGB：连接中蓝色慢闪，连上绿色闪一下，WiFi 失败红色。
+
+## 3. 摄像头节点接线
+
+与课程“摄像头网页图传”实验一致：
+
+| TFTLCD / 摄像头 | ESP32-S3 |
+|---|---|
+| GND | GND |
+| VCC | 3V3 |
+| SCL | GPIO21 |
+| SDI | GPIO47 |
+| RST | EN |
+| RS | GPIO41 |
+| BL | GPIO14 |
+| SDO | GPIO48 |
+| CS | GPIO42 |
+| TP_CS | GPIO46 |
+| TP_PEN | GPIO2 |
+
+烧录步骤：
+
+1. 确认开发板已烧录带 `sensor`、`lcd` 模块的摄像头固件；
+2. 修改 `camera/main.py` 顶部 `SSID` / `PASSWORD`；
+3. 用 Thonny 保存为设备上的 `main.py` 并运行；
+4. LCD 和串口会显示 IP，例如 `192.168.43.10`；
+5. 浏览器打开 `http://192.168.43.10/stream` 能看到实时画面即成功。
+
+平台接入：
+
+1. 登录平台，进入“视频监控”；
+2. 编辑“微农园全景”，视频流地址填 `http://<摄像头IP>/stream`；
+3. 保存后状态变为在线，大屏和工作台出现实时画面；
+4. “抓拍保存”调用 `/capture` 保存 JPEG，“抓拍识别”会抓拍后送入病虫害识别流程。
+
+> ESP32 图传通常只稳定支持一个客户端。大屏和管理端同时打开时，如果画面卡住，先关闭其中一个页面再刷新。
+
+## 4. 平台接口
+
+| 方法 | 路径 | 用途 |
+|---|---|---|
+| POST | `/api/devices/heartbeat` | 心跳，body：`node_sn`、`battery`、`rssi` |
+| POST | `/api/telemetry/batch` | 批量遥测，按 `node_sn + sensor_code + ts` 去重 |
+| GET | `/api/devices/<node_sn>/commands` | 设备轮询待执行灌溉指令 |
+| POST | `/api/devices/<node_sn>/commands/<task_id>/ack` | 回执：`running` / `done` / `failed` |
+| GET | `http://<摄像头IP>/stream` | MJPEG 实时流 |
+| GET | `http://<摄像头IP>/capture` | 单帧 JPEG |
+
+遥测示例：
+
+```json
+{
+  "node_sn": "N-01",
+  "farm_id": 1,
+  "seq": 12,
+  "measurements": [
+    {"sensor_code": "S-04", "value": 23.5, "ts": "2026-12-01 12:30:00", "quality": 0},
+    {"sensor_code": "S-05", "value": 61.0, "ts": "2026-12-01 12:30:00", "quality": 0},
+    {"sensor_code": "S-02", "value": 45.2, "ts": "2026-12-01 12:30:00", "quality": 0},
+    {"sensor_code": "S-06", "value": 32000, "ts": "2026-12-01 12:30:00", "quality": 0}
+  ]
+}
+```
+
+## 5. 常见问题
+
+- **WiFi 连不上**：ESP32 不支持 5G；校园网常开 AP 隔离，优先用手机热点。
+- **平台连不上**：确认电脑和 ESP32 在同一网段，`SERVER_URL` 用电脑局域网 IP，不是 `127.0.0.1`；防火墙放行 5001。
+- **摄像头画面打不开**：先用浏览器直接访问 `http://<IP>/stream`；能看说明平台地址填错，不能看说明摄像头固件/接线问题。
+- **土壤湿度一直是 0 或 100**：重新标定 `SOIL_DRY_RAW` / `SOIL_WET_RAW`。
+- **灌溉没有动作**：确认平台“灌溉控制”里任务状态为待执行，节点在线，继电器接线与高低电平配置正确。

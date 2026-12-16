@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#7cc8f2"/><stop offset="0.55" stop-color="#c7ecf7"/><stop offset="1" stop-color="#e9f7e8"/>
+    </linearGradient>
+    <linearGradient id="hill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4e8f63"/><stop offset="1" stop-color="#1e4b35"/>
+    </linearGradient>
+    <linearGradient id="field" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#5fae69"/><stop offset="1" stop-color="#1d5a38"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#sky)"/>
+  <circle cx="530" cy="66" r="34" fill="#fff4c4" opacity=".95"/>
+  <circle cx="530" cy="66" r="58" fill="#fff4c4" opacity=".16"/>
+  <path d="M0 150 Q90 92 190 142 T380 128 T640 158 V250 H0Z" fill="#8cbfa3" opacity=".75"/>
+  <path d="M0 178 Q120 120 230 168 T440 150 T640 182 V300 H0Z" fill="url(#hill)"/>
+  <path d="M0 235 Q150 196 300 230 T640 218 V360 H0Z" fill="url(#field)"/>
+  <g stroke="#a8dc8f" stroke-width="4" opacity=".42" fill="none">
+    <path d="M-20 270 Q160 238 330 266 T660 252"/>
+    <path d="M-20 292 Q160 258 330 288 T660 272"/>
+    <path d="M-20 316 Q160 280 330 310 T660 294"/>
+    <path d="M-20 340 Q160 302 330 334 T660 318"/>
+  </g>
+  <g fill="#2c6d47" opacity=".7">
+    <ellipse cx="120" cy="245" rx="52" ry="14"/><ellipse cx="250" cy="255" rx="62" ry="15"/>
+    <ellipse cx="395" cy="242" rx="58" ry="14"/><ellipse cx="535" cy="256" rx="70" ry="16"/>
+  </g>
+  <g fill="#ffffff" opacity=".34">
+    <ellipse cx="140" cy="112" rx="70" ry="13"/><ellipse cx="190" cy="106" rx="45" ry="11"/>
+  </g>
+</svg>

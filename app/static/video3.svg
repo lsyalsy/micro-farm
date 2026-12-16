@@ -1,0 +1,33 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+  <defs>
+    <linearGradient id="mist" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#eef9f4"/><stop offset="1" stop-color="#b9d9c5"/>
+    </linearGradient>
+    <linearGradient id="grass3" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#78b47d"/><stop offset="1" stop-color="#2b6242"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#mist)"/>
+  <g fill="none" stroke="#ffffff" stroke-width="8" opacity=".8">
+    <path d="M70 230 Q320 20 570 230"/>
+    <path d="M110 230 Q320 52 530 230"/>
+    <path d="M150 230 Q320 84 490 230"/>
+  </g>
+  <g fill="#ffffff" opacity=".55">
+    <rect x="70" y="150" width="500" height="90" rx="8"/>
+  </g>
+  <g fill="none" stroke="#d9efe0" stroke-width="3" opacity=".7">
+    <path d="M70 160 H570 M70 180 H570 M70 200 H570 M70 220 H570"/>
+  </g>
+  <path d="M0 232 Q160 208 320 230 T640 220 V360 H0Z" fill="url(#grass3)"/>
+  <g stroke="#c3e7b1" stroke-width="4" opacity=".55">
+    <path d="M0 262 Q160 240 320 260 T640 250"/>
+    <path d="M0 288 Q160 264 320 286 T640 276"/>
+    <path d="M0 314 Q160 290 320 312 T640 302"/>
+    <path d="M0 340 Q160 316 320 338 T640 328"/>
+  </g>
+  <g fill="#2b6b46" opacity=".75">
+    <ellipse cx="100" cy="255" rx="58" ry="15"/><ellipse cx="240" cy="248" rx="62" ry="16"/>
+    <ellipse cx="430" cy="252" rx="58" ry="15"/><ellipse cx="570" cy="260" rx="64" ry="16"/>
+  </g>
+</svg>

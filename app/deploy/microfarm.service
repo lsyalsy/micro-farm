@@ -1,0 +1,17 @@
+[Unit]
+Description=MicroFarm (WeiNongYunZhi) Flask App
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/microfarm
+Environment=DB_BACKEND=sqlite
+Environment=DB_PATH=/opt/microfarm/data/microfarm.db
+Environment=UPLOAD_DIR=/opt/microfarm/uploads
+Environment=PYTHONUNBUFFERED=1
+ExecStart=/opt/microfarm/.venv/bin/gunicorn -w 1 --threads 8 -b 127.0.0.1:8000 --timeout 120 "app:create_app()"
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

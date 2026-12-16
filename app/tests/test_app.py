@@ -1,0 +1,424 @@
+# -*- coding: utf-8 -*-
+"""微农云智原型接口与功能测试（pytest + Flask test client + SQL Server）。"""
+import io
+import os
+import sys
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import db as dbx  # noqa: E402
+from app import create_app  # noqa: E402
+
+DB_CONFIG = {
+    "DB_SERVER": os.environ.get("TEST_DB_SERVER", "localhost"),
+    "DB_NAME": os.environ.get("TEST_DB_NAME", "MicroFarmTest"),
+    "DB_DRIVER": os.environ.get("DB_DRIVER", "ODBC Driver 17 for SQL Server"),
+    "DB_TRUSTED_CONNECTION": os.environ.get("DB_TRUSTED_CONNECTION", "yes"),
+}
+
+
+@pytest.fixture()
+def app(tmp_path):
+    if os.environ.get("TEST_DB_BACKEND", "sqlserver").lower() == "sqlite":
+        # 使用临时 SQLite 文件测试，每个用例独立建库
+        db_config = {
+            "DB_BACKEND": "sqlite",
+            "DB_PATH": str(tmp_path / "microfarm_test.db"),
+        }
+    else:
+        dbx.reset_database(DB_CONFIG)
+        db_config = DB_CONFIG
+    app = create_app({
+        "TESTING": True,
+        "SECRET_KEY": "test-key",
+        "UPLOAD_DIR": str(tmp_path / "uploads"),
+        **db_config,
+    })
+    yield app
+
+
+@pytest.fixture()
+def client(app):
+    return app.test_client()
+
+
+def login(client, username="admin", password="admin123"):
+    return client.post("/api/auth/login", json={"username": username, "password": password})
+
+
+def test_login_success(client):
+    res = login(client)
+    body = res.get_json()
+    assert res.status_code == 200
+    assert body["code"] == 0
+    assert body["data"]["user"]["role"] == "ADMIN"
+
+
+def test_login_wrong_password(client):
+    res = login(client, "admin", "bad-password")
+    assert res.status_code == 401
+    assert res.get_json()["code"] == 40101
+
+
+def test_api_requires_login(client):
+    res = client.get("/api/farms")
+    assert res.status_code == 401
+    assert res.get_json()["code"] == 40101
+
+
+def test_grower_can_view_public_farm(client):
+    login(client, "grower", "grower123")
+    res = client.get("/api/farms")
+    body = res.get_json()
+    assert res.status_code == 200
+    assert body["code"] == 0
+    assert len(body["data"]) >= 1
+
+
+def test_grower_cannot_create_farm(client):
+    login(client, "grower", "grower123")
+    res = client.post("/api/farms", json={"name": "越权园区", "longitude": 104, "latitude": 30})
+    assert res.status_code == 403
+    assert res.get_json()["code"] == 40301
+
+
+def test_manager_create_farm_and_duplicate(client):
+    login(client, "manager", "manager123")
+    payload = {"name": "测试农园A", "longitude": 104.1, "latitude": 30.6, "area": 8}
+    res = client.post("/api/farms", json=payload)
+    assert res.status_code == 200
+    assert res.get_json()["data"]["farm_id"] > 0
+    res2 = client.post("/api/farms", json=payload)
+    assert res2.status_code == 409
+    assert res2.get_json()["code"] == 40901
+
+
+def test_invalid_coordinates(client):
+    login(client, "manager", "manager123")
+    res = client.post("/api/farms", json={"name": "坐标错误", "longitude": 104, "latitude": 100})
+    assert res.status_code == 422
+    assert res.get_json()["code"] == 42201
+
+
+def test_devices_list(client):
+    login(client)
+    res = client.get("/api/devices?farm_id=1")
+    body = res.get_json()
+    assert res.status_code == 200
+    assert len(body["data"]) >= 3
+
+
+def test_heartbeat(client):
+    res = client.post("/api/devices/heartbeat", json={"node_sn": "N-01", "battery": 77, "rssi": -45})
+    assert res.status_code == 200
+    assert res.get_json()["code"] == 0
+
+
+def test_telemetry_insert_and_dedupe(client):
+    payload = {
+        "node_sn": "N-01",
+        "seq": 10,
+        "measurements": [
+            {"sensor_code": "S-01", "value": 26.5, "ts": "2026-11-19 23:58:00"},
+            {"sensor_code": "S-02", "value": 41.2, "ts": "2026-11-19 23:58:00"},
+        ],
+    }
+    res = client.post("/api/telemetry/batch", json=payload)
+    assert res.get_json()["data"]["inserted"] == 2
+    res2 = client.post("/api/telemetry/batch", json=payload)
+    assert res2.get_json()["data"]["inserted"] == 0
+    assert res2.get_json()["data"]["skipped"] == 2
+
+
+def test_dashboard(client):
+    login(client)
+    res = client.get("/api/farms/1/dashboard")
+    body = res.get_json()
+    assert res.status_code == 200
+    assert body["data"]["total_nodes"] == 3
+    assert len(body["data"]["latest"]) >= 6
+
+
+def test_history(client):
+    login(client)
+    res = client.get("/api/farms/1/history?metric=soil_moisture&hours=24")
+    body = res.get_json()
+    assert res.status_code == 200
+    assert len(body["data"]["points"]) >= 1
+
+
+def test_irrigation_success(client):
+    login(client)
+    res = client.post("/api/control/irrigation", json={
+        "farm_id": 1, "gateway_id": 1, "action": "start", "duration": 60, "nonce": "test-nonce-001"
+    })
+    body = res.get_json()
+    assert res.status_code == 200
+    assert body["data"]["task_id"] > 0
+
+
+def test_irrigation_duplicate_nonce(client):
+    login(client)
+    payload = {"farm_id": 1, "gateway_id": 1, "action": "start", "duration": 60, "nonce": "same-nonce"}
+    assert client.post("/api/control/irrigation", json=payload).status_code == 200
+    res = client.post("/api/control/irrigation", json=payload)
+    assert res.status_code == 409
+    assert res.get_json()["code"] == 40901
+
+
+def test_irrigation_offline_gateway(app, client):
+    con = dbx.connect(app.config)
+    con.execute("UPDATE gateway SET status=0, last_heartbeat='2020-01-01 00:00:00' WHERE gateway_id=1")
+    con.commit()
+    con.close()
+    login(client)
+    res = client.post("/api/control/irrigation", json={
+        "farm_id": 1, "gateway_id": 1, "action": "start", "duration": 60, "nonce": "offline-nonce"
+    })
+    assert res.status_code == 503
+    assert res.get_json()["code"] == 50301
+
+
+def test_alarms_and_ack(app, client):
+    con = dbx.connect(app.config)
+    alarm_id = con.insert(
+        "INSERT INTO alarm (farm_id, node_id, alarm_type, level, threshold_value, current_value, status, message) "
+        "VALUES (1, 1, 'TEST_ALARM', 2, 30, 28.4, 0, '测试告警')")
+    con.commit()
+    con.close()
+    login(client)
+    res = client.get("/api/alarms?farm_id=1&status=0")
+    alarms = res.get_json()["data"]
+    assert len(alarms) >= 1
+    ack = client.post(f"/api/alarms/{alarm_id}/ack")
+    assert ack.status_code == 200
+    assert ack.get_json()["data"]["status"] == 1
+
+
+def test_pest_high_confidence(client):
+    login(client, "grower", "grower123")
+    data = {"image": (io.BytesIO(b"fake-jpeg-bytes"), "early_blight.jpg")}
+    res = client.post("/api/pest/analyze", data=data, content_type="multipart/form-data")
+    body = res.get_json()
+    assert res.status_code == 200
+    assert body["data"]["confidence"] >= 0.8
+    alarms = client.get("/api/alarms?farm_id=1").get_json()["data"]
+    assert any(a["alarm_type"] == "PEST_HIGH" for a in alarms)
+
+
+def test_pest_rejects_txt(client):
+    login(client, "grower", "grower123")
+    data = {"image": (io.BytesIO(b"not-an-image"), "note.txt")}
+    res = client.post("/api/pest/analyze", data=data, content_type="multipart/form-data")
+    assert res.status_code == 422
+    assert res.get_json()["code"] == 42201
+
+
+def test_audit_logs_admin(client):
+    login(client)
+    res = client.get("/api/audit-logs")
+    body = res.get_json()
+    assert res.status_code == 200
+    assert any(row["action"] == "LOGIN_SUCCESS" for row in body["data"])
+
+
+def test_audit_logs_forbidden_for_grower(client):
+    login(client, "grower", "grower123")
+    res = client.get("/api/audit-logs")
+    assert res.status_code == 403
+
+
+def test_sql_injection_login(client):
+    res = login(client, "' OR 1=1 --", "anything")
+    assert res.status_code == 401
+
+
+def test_simulate(client):
+    login(client)
+    res = client.post("/api/simulate", json={"farm_id": 1})
+    body = res.get_json()
+    assert res.status_code == 200
+    assert body["data"]["inserted"] >= 6
+
+
+def test_session_public(client):
+    res = client.get("/api/session")
+    assert res.status_code == 200
+    assert res.get_json()["data"]["logged_in"] is False
+    login(client)
+    body = client.get("/api/session").get_json()["data"]
+    assert body["logged_in"] is True
+    assert body["user"]["username"] == "admin"
+
+
+def test_cameras_public_and_seeded(client):
+    res = client.get("/api/cameras")
+    body = res.get_json()
+    assert res.status_code == 200
+    assert len(body["data"]) == 4
+    assert body["data"][0]["configured"] is True
+    assert "stream_url" not in body["data"][0]
+
+
+def test_camera_crud(client):
+    login(client)
+    created = client.post("/api/cameras", json={
+        "name": "测试摄像头", "stream_url": "http://127.0.0.1:9/stream", "farm_id": 1})
+    assert created.status_code == 200
+    camera_id = created.get_json()["data"]["camera_id"]
+    updated = client.put(f"/api/cameras/{camera_id}", json={"name": "测试摄像头2"})
+    assert updated.status_code == 200
+    rows = client.get("/api/cameras").get_json()["data"]
+    assert any(c["camera_id"] == camera_id and c["name"] == "测试摄像头2" for c in rows)
+    assert client.delete(f"/api/cameras/{camera_id}").status_code == 200
+
+
+def test_threshold_list_and_update(client):
+    login(client)
+    rows = client.get("/api/thresholds?farm_id=1").get_json()["data"]
+    assert len(rows) >= 4
+    rule_id = rows[0]["rule_id"]
+    res = client.put(f"/api/thresholds/{rule_id}", json={
+        "min_value": 10, "max_value": 90, "consecutive": 2, "notify_level": 3, "enabled": 1})
+    assert res.status_code == 200
+    bad = client.put(f"/api/thresholds/{rule_id}", json={"min_value": 90, "max_value": 10})
+    assert bad.status_code == 422
+
+
+def test_threshold_alarm_generated_and_closed(app, client):
+    login(client)
+    con = dbx.connect(app.config)
+    con.execute("UPDATE threshold_rule SET min_value=30, max_value=70, consecutive=1 "
+                "WHERE metric='soil_moisture'")
+    con.commit()
+    con.close()
+    low = {
+        "node_sn": "N-01", "seq": 1,
+        "measurements": [{"sensor_code": "S-02", "value": 12.0, "ts": "2026-12-02 09:03:00"}],
+    }
+    assert client.post("/api/telemetry/batch", json=low).status_code == 200
+    alarms = client.get("/api/alarms?farm_id=1&status=0").get_json()["data"]
+    assert any(a["alarm_type"] == "SOIL_MOISTURE_LOW" for a in alarms)
+    normal = {
+        "node_sn": "N-01", "seq": 2,
+        "measurements": [{"sensor_code": "S-02", "value": 55.0, "ts": "2026-12-02 09:08:00"}],
+    }
+    assert client.post("/api/telemetry/batch", json=normal).status_code == 200
+    alarms = client.get("/api/alarms?farm_id=1&status=0").get_json()["data"]
+    assert not any(a["alarm_type"] == "SOIL_MOISTURE_LOW" for a in alarms)
+
+
+def test_irrigation_device_command_flow(client):
+    login(client)
+    created = client.post("/api/control/irrigation", json={
+        "farm_id": 1, "gateway_id": 1, "action": "start", "duration": 30, "nonce": "cmd-flow-1"})
+    task_id = created.get_json()["data"]["task_id"]
+    commands = client.get("/api/devices/N-01/commands").get_json()["data"]["commands"]
+    assert any(c["task_id"] == task_id and c["action"] == "start" for c in commands)
+    assert client.post(f"/api/devices/N-01/commands/{task_id}/ack",
+                       json={"status": "running"}).status_code == 200
+    assert client.post(f"/api/devices/N-01/commands/{task_id}/ack",
+                       json={"status": "done", "result": "ok"}).status_code == 200
+    tasks = client.get("/api/irrigation/tasks?farm_id=1").get_json()["data"]
+    task = next(t for t in tasks if t["task_id"] == task_id)
+    assert task["status"] == 1
+
+
+def test_users_admin_crud_and_forbidden(client):
+    login(client)
+    created = client.post("/api/users", json={
+        "username": "tester", "name": "测试用户", "phone": "13900000001",
+        "password": "test123", "role_code": "VIEWER"})
+    assert created.status_code == 200
+    user_id = created.get_json()["data"]["user_id"]
+    assert client.get("/api/users").status_code == 200
+    assert client.put(f"/api/users/{user_id}", json={"status": 0}).status_code == 200
+    disabled = client.post("/api/auth/login", json={"username": "tester", "password": "test123"})
+    assert disabled.status_code == 403
+    client.put(f"/api/users/{user_id}", json={"status": 1})
+    assert client.post("/api/auth/login", json={"username": "tester", "password": "test123"}).status_code == 200
+    client.post("/api/auth/logout")
+    login(client, "grower", "grower123")
+    assert client.get("/api/users").status_code == 403
+
+
+def test_users_delete_rules(client):
+    login(client)
+    created = client.post("/api/users", json={
+        "username": "tester2", "name": "待删除用户", "phone": "13900000002",
+        "password": "test123", "role_code": "VIEWER"})
+    assert created.status_code == 200
+    uid = created.get_json()["data"]["user_id"]
+    assert client.delete(f"/api/users/{uid}").status_code == 200
+    assert all(u["user_id"] != uid for u in client.get("/api/users").get_json()["data"])
+    assert client.post("/api/auth/login", json={"username": "tester2", "password": "test123"}).status_code == 401
+    # 不能删除当前登录账号
+    assert client.delete("/api/users/1").status_code == 422
+    # 名下有微农园/灌溉记录的用户不能物理删除，应提示改为禁用
+    assert client.delete("/api/users/2").status_code == 409
+
+
+def test_change_password_policy(client):
+    login(client, "grower", "grower123")
+    weak = client.post("/api/me/password", json={"old_password": "grower123", "new_password": "12345678"})
+    assert weak.status_code == 422
+    ok = client.post("/api/me/password",
+                     json={"old_password": "grower123", "new_password": "newpass123"})
+    assert ok.status_code == 200
+    client.post("/api/auth/logout")
+    assert login(client, "grower", "newpass123").status_code == 200
+
+
+def test_history_stats_and_csv_export(client):
+    login(client)
+    body = client.get("/api/farms/1/history?metric=soil_moisture&hours=1").get_json()["data"]
+    assert "stats" in body and body["stats"]["count"] >= 1
+    all_body = client.get("/api/farms/1/history/all?hours=24").get_json()["data"]
+    assert "air_temperature" in all_body["series"]
+    assert "rainfall_hourly" in all_body["series"]
+    assert len(all_body["series"]["soil_moisture"]["points"]) >= 1
+    assert all_body["latest"]["air_temperature"]["value"] is not None
+    csv_res = client.get("/api/export/history.csv?farm_id=1&metric=soil_moisture&hours=24")
+    assert csv_res.status_code == 200
+    assert "text/csv" in csv_res.headers["Content-Type"]
+    assert "时间" in csv_res.get_data(as_text=True)
+    alarms_csv = client.get("/api/export/alarms.csv?farm_id=1")
+    assert alarms_csv.status_code == 200
+    assert "alarms.csv" in alarms_csv.headers["Content-Disposition"]
+
+
+def test_pest_reports_list(client):
+    login(client)
+    data = {"image": (io.BytesIO(b"fake-jpeg-bytes"), "early_blight.jpg")}
+    assert client.post("/api/pest/analyze", data=data, content_type="multipart/form-data").status_code == 200
+    reports = client.get("/api/pest/reports?farm_id=1").get_json()["data"]
+    assert len(reports) >= 1
+    assert reports[0]["image_url"].startswith("/uploads/")
+
+
+def test_camera_stream_url_normalized(client):
+    login(client)
+    res = client.put("/api/cameras/1", json={"stream_url": "10.201.252.185"})
+    assert res.status_code == 200
+    cams = client.get("/api/cameras").get_json()["data"]
+    cam = next(c for c in cams if c["camera_id"] == 1)
+    assert cam["stream_url"] == "http://10.201.252.185:81/stream"
+
+
+def test_camera_create_bare_ip_normalized(client):
+    login(client)
+    created = client.post("/api/cameras", json={"name": "裸 IP 摄像头", "stream_url": "10.201.252.186"})
+    assert created.status_code == 200
+    camera_id = created.get_json()["data"]["camera_id"]
+    cams = client.get("/api/cameras").get_json()["data"]
+    cam = next(c for c in cams if c["camera_id"] == camera_id)
+    assert cam["stream_url"] == "http://10.201.252.186:81/stream"
+    assert client.delete(f"/api/cameras/{camera_id}").status_code == 200
+
+
+def test_camera_capture_url_uses_port_80():
+    from app import camera_capture_url
+    assert camera_capture_url("http://10.201.252.185:81/stream") == "http://10.201.252.185/capture"
+

@@ -1,0 +1,13 @@
+[Unit]
+Description=MicroFarm frp Server
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/opt/frp
+ExecStart=/opt/frp/frps -c /opt/frp/frps.toml
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

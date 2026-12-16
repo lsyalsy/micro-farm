@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 360">
+  <defs>
+    <linearGradient id="forest" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#8ab79a"/><stop offset="1" stop-color="#2d5b3f"/>
+    </linearGradient>
+    <radialGradient id="canopy" cx="0.5" cy="0.4" r="0.6">
+      <stop offset="0" stop-color="#74ad72"/><stop offset="1" stop-color="#1c412c"/>
+    </radialGradient>
+    <linearGradient id="ground4" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#4d8a58"/><stop offset="1" stop-color="#173d29"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="360" fill="url(#forest)"/>
+  <g opacity=".55">
+    <ellipse cx="70" cy="150" rx="110" ry="90" fill="#3e7450"/>
+    <ellipse cx="580" cy="140" rx="120" ry="100" fill="#3e7450"/>
+    <ellipse cx="160" cy="105" rx="90" ry="70" fill="#487e55"/>
+    <ellipse cx="500" cy="95" rx="100" ry="75" fill="#487e55"/>
+  </g>
+  <path d="M300 360 L308 160 L280 150 L286 260 L250 250 L292 120 Q320 58 352 120 L394 252 L358 260 L352 150 L326 160 L334 360Z" fill="#5b4430"/>
+  <g fill="url(#canopy)">
+    <ellipse cx="320" cy="112" rx="150" ry="88"/>
+    <ellipse cx="215" cy="145" rx="95" ry="62"/>
+    <ellipse cx="425" cy="140" rx="100" ry="64"/>
+  </g>
+  <path d="M0 260 Q160 234 320 254 T640 244 V360 H0Z" fill="url(#ground4)"/>
+  <g stroke="#a5d18d" stroke-width="4" opacity=".42">
+    <path d="M0 286 Q160 262 320 282 T640 272"/>
+    <path d="M0 310 Q160 286 320 306 T640 296"/>
+    <path d="M0 334 Q160 310 320 330 T640 320"/>
+  </g>
+  <g fill="#245a3a" opacity=".8">
+    <ellipse cx="90" cy="280" rx="70" ry="18"/><ellipse cx="230" cy="274" rx="60" ry="16"/>
+    <ellipse cx="440" cy="280" rx="68" ry="18"/><ellipse cx="580" cy="292" rx="72" ry="19"/>
+  </g>
+</svg>

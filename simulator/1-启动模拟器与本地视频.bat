@@ -1,0 +1,16 @@
+@echo off
+chcp 65001 >nul
+cd /d "%~dp0"
+if not defined PY set "PY=python"
+if not defined SERVER_URL set "SERVER_URL=http://127.0.0.1:5001"
+echo ============================================================
+echo  Computer微农园 本地模拟器（含模拟器面板 + 本地视频摄像头）
+echo  面板地址: http://127.0.0.1:8300
+echo  本地视频服务: http://127.0.0.1:8200 （由 frp 隧道映射到云端）
+echo  上传到平台服务器: %SERVER_URL%
+echo  如需连接远程服务器，请先 set SERVER_URL=http://你的服务器地址
+echo ============================================================
+start "Computer微农园-模拟器" "%PY%" computer_simulator.py --url %SERVER_URL% %*
+timeout /t 2 /nobreak >nul
+start "" "http://127.0.0.1:8300"
+exit /b 0

@@ -1,0 +1,25 @@
+# 复制本文件为 frpc.toml 后填入你自己的服务器地址与 frp 认证 token
+serverAddr = "YOUR_SERVER_IP"
+serverPort = 7000
+
+auth.method = "token"
+auth.token = "REPLACE_WITH_YOUR_FRP_TOKEN"
+
+log.to = "console"
+log.level = "info"
+
+# 真实 ESP32 摄像头中转服务（电脑上 camera_service.py --source esp32 --listen 8100）
+[[proxies]]
+name = "real-camera"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8100
+remotePort = 8100
+
+# Computer微农园 本地视频摄像头服务（电脑上 camera_service.py --source video --listen 8200）
+[[proxies]]
+name = "video-camera"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = 8200
+remotePort = 8200

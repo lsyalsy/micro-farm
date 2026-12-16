@@ -1,0 +1,55 @@
+# 仅跟踪仓库需要的顶层目录，其余本地课程资料全部忽略
+/*
+!/app/
+!/simulator/
+!/docs/
+!/README.md
+!/LICENSE
+!/.gitignore
+
+# Python 缓存与虚拟环境
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+.venv/
+venv/
+env/
+.vscode/
+.idea/
+.mypy_cache/
+.ruff_cache/
+
+# 运行时产物
+*.log
+app/farm.db
+app/microfarm.db
+app/*.db
+app/data/
+app/uploads/*
+!app/uploads/.gitkeep
+simulator/logs/
+simulator/videos/
+simulator/__pycache__/
+
+# 密钥与本地敏感配置（仓库只提供 .example 模板）
+.env
+.env.*
+!.env.example
+frpc.toml
+frps.toml
+*.pem
+*.key
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+*.token
+
+# 第三方二进制与大体积压缩包
+frpc.exe
+frps.exe
+*.zip
+*.7z
+*.rar
+*.mp4

@@ -1,0 +1,1835 @@
+# -*- coding: utf-8 -*-
+"""微农云智——微农园智慧农业管理平台（课程原型）
+
+运行：
+    pip install -r requirements.txt
+    python app.py
+浏览器访问 http://127.0.0.1:5001
+如需改端口：python app.py 5002  或  set PORT=5002 && python app.py
+
+说明：本原型依据《系统设计说明书》V1.0 实现，使用 Flask + SQL Server，
+覆盖登录/RBAC、园区、设备、采集、看板、告警、灌溉控制、病虫害识别和审计。
+"""
+from __future__ import annotations
+
+import csv
+import io
+import math
+import os
+import random
+import secrets
+import socket
+import sys
+import time
+import urllib.error
+import urllib.request
+import uuid
+from datetime import date, datetime, timedelta
+from functools import wraps
+from pathlib import Path
+from urllib.parse import urlparse, urlunparse
+
+from flask import (Flask, Response, g, jsonify, redirect, render_template,
+                   request, send_from_directory, session, stream_with_context,
+                   url_for)
+from flask.json.provider import DefaultJSONProvider
+from werkzeug.security import check_password_hash, generate_password_hash
+from werkzeug.utils import secure_filename
+
+import db as dbx
+
+BASE_DIR = Path(__file__).resolve().parent
+UPLOAD_DIR = BASE_DIR / "uploads"
+
+
+class MicroFarmJSONProvider(DefaultJSONProvider):
+    """把 SQL Server 返回的 datetime 序列化为前端熟悉的字符串格式。"""
+
+    @staticmethod
+    def default(value):
+        if isinstance(value, datetime):
+            return value.strftime("%Y-%m-%d %H:%M:%S")
+        if isinstance(value, date):
+            return value.isoformat()
+        return DefaultJSONProvider.default(value)
+
+
+def parse_dt(value) -> datetime:
+    """兼容 SQL Server datetime 与旧 SQLite 字符串。"""
+    if isinstance(value, datetime):
+        return value
+    return datetime.fromisoformat(value)
+
+ROLE_PERMISSIONS = {
+    "ADMIN": {"*"},
+    "MANAGER": {"farm:view", "farm:edit", "device:view", "device:edit",
+                "data:view", "data:export", "irrigation:control",
+                "video:view", "pest:analyze"},
+    "GROWER": {"farm:view", "device:view", "data:view", "irrigation:control",
+               "video:view", "pest:analyze"},
+    "VIEWER": {"farm:view", "data:view"},
+}
+
+SCREEN_METRICS = {
+    "air_temperature": ("空气温度", "℃"),
+    "air_humidity": ("空气湿度", "%"),
+    "soil_temperature": ("土壤温度", "℃"),
+    "soil_moisture": ("土壤湿度", "%"),
+    "light": ("光照强度", "lux"),
+    "wind_speed": ("风速", "m/s"),
+    "wind_direction": ("风向", "°"),
+    "soil_ph": ("土壤 pH", "pH"),
+    "soil_ec": ("土壤 EC", "mg/kg"),
+    "soil_n": ("土壤氮", "mg/kg"),
+    "soil_p": ("土壤磷", "mg/kg"),
+    "soil_k": ("土壤钾", "mg/kg"),
+    "rainfall": ("降雨量", "mm"),
+}
+
+
+def now_iso() -> str:
+    return datetime.now().replace(microsecond=0).isoformat(sep=" ")
+
+
+def create_app(config: dict | None = None) -> Flask:
+    app = Flask(__name__)
+    app.config.from_mapping(
+        SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
+        DB_SERVER=os.environ.get("DB_SERVER", "localhost"),
+        DB_NAME=os.environ.get("DB_NAME", "MicroFarm"),
+        DB_DRIVER=os.environ.get("DB_DRIVER", "ODBC Driver 17 for SQL Server"),
+        DB_TRUSTED_CONNECTION=os.environ.get("DB_TRUSTED_CONNECTION", "yes"),
+        DB_USER=os.environ.get("DB_USER", ""),
+        DB_PASSWORD=os.environ.get("DB_PASSWORD", ""),
+        DB_BACKEND=os.environ.get("DB_BACKEND", "sqlserver"),
+        DB_PATH=os.environ.get("DB_PATH", str(BASE_DIR / "microfarm.db")),
+        UPLOAD_DIR=str(UPLOAD_DIR),
+        JSON_AS_ASCII=False,
+        CAMERA_STREAM_URL=os.environ.get("CAMERA_STREAM_URL", "http://192.168.43.10/stream"),
+        CAMERA_PROBE_TIMEOUT=0.8,
+        PERMANENT_SESSION_LIFETIME=timedelta(hours=2),
+    )
+    if config:
+        app.config.update(config)
+    app.json = MicroFarmJSONProvider(app)
+    Path(app.config["UPLOAD_DIR"]).mkdir(parents=True, exist_ok=True)
+    init_db(app.config, app.config["CAMERA_STREAM_URL"])
+    register_routes(app)
+    return app
+
+
+# ------------------------------------------------------------------ 数据库
+def get_db() -> dbx.Connection:
+    if "db" not in g:
+        g.db = dbx.connect(g.app.config)
+    return g.db
+
+
+def query(sql: str, args=()) -> list[dbx.Row]:
+    return get_db().execute(sql, args).fetchall()
+
+
+def query_one(sql: str, args=()) -> dbx.Row | None:
+    return get_db().execute(sql, args).fetchone()
+
+
+def execute(sql: str, args=()) -> int:
+    db = get_db()
+    if sql.lstrip().upper().startswith("INSERT"):
+        new_id = db.insert(sql, args)
+    else:
+        db.execute(sql, args)
+        new_id = 0
+    db.commit()
+    return new_id
+
+
+def ensure_screen_data(con: dbx.Connection) -> None:
+    """补充大屏所需的扩展传感器与近 1 小时明细数据（可重复执行）。"""
+    extra_sensors = [
+        ("S-07", "wind_speed", "m/s", 0, 20, 0, 5, 2),
+        ("S-08", "wind_direction", "°", 0, 360, 0, 5, 2),
+        ("S-09", "soil_ec", "mg/kg", 0, 200, 0, 10, 1),
+        ("S-10", "soil_n", "mg/kg", 0, 60, 0, 10, 1),
+        ("S-11", "soil_p", "mg/kg", 0, 220, 0, 10, 1),
+        ("S-12", "soil_k", "mg/kg", 0, 6, 0, 10, 1),
+        ("S-13", "rainfall", "mm", 0, 80, 0, 5, 2),
+        ("S-14", "rainfall_hourly", "mm", 0, 80, 0, 60, 2),
+    ]
+    for code, mtype, unit, rmin, rmax, offset, period, node_id in extra_sensors:
+        con.execute(
+            "INSERT INTO sensor (sensor_code, measure_type, unit, range_min, range_max, "
+            "calibration_offset, period_min, node_id) "
+            "SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM sensor WHERE sensor_code=?)",
+            (code, mtype, unit, rmin, rmax, offset, period, node_id, code),
+        )
+    sensors = {row["sensor_code"]: row for row in con.execute(
+        "SELECT sensor_id, sensor_code, node_id, unit FROM sensor").fetchall()}
+
+    def recent_minutes() -> int:
+        row = con.execute(
+            "SELECT COUNT(*) FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+            "WHERE s.measure_type='air_temperature' "
+            "AND r.ts >= datetime('now','localtime','-10 minutes')").fetchone()
+        return row[0]
+
+    if recent_minutes() == 0:
+        ranges = {
+            "S-01": (19.0, 22.5), "S-02": (42.0, 50.0), "S-03": (5.1, 5.6),
+            "S-04": (18.0, 23.0), "S-05": (58.0, 72.0), "S-06": (28000, 42000),
+            "S-07": (3.2, 5.6), "S-08": (120, 180), "S-09": (90, 120),
+            "S-10": (22, 30), "S-11": (130, 160), "S-12": (1.4, 2.2),
+            "S-13": (10, 28),
+        }
+        base = datetime.now().replace(second=0, microsecond=0)
+        for i in range(60, -1, -1):
+            ts = (base - timedelta(minutes=i)).isoformat(sep=" ")
+            phase = (60 - i) / 60.0
+            for code, (low, high) in ranges.items():
+                sensor = sensors.get(code)
+                if not sensor:
+                    continue
+                mid = (low + high) / 2
+                amp = (high - low) / 2
+                if code in ("S-10", "S-11", "S-12"):
+                    value = mid + math.sin(phase * math.pi * 2) * amp * 0.25 + random.uniform(-0.2, 0.2)
+                elif code == "S-08":
+                    value = mid + math.sin(phase * math.pi * 1.5) * amp * 0.5 + random.uniform(-3, 3)
+                else:
+                    value = mid + math.sin(phase * math.pi * 1.2) * amp * 0.65 + random.uniform(-amp * 0.08, amp * 0.08)
+                uid = f"N-01:{code}:{ts}"
+                con.execute(
+                    "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+                    "SELECT ?,?,?,?,?,?,?,0 WHERE NOT EXISTS (SELECT 1 FROM reading WHERE reading_uid=?)",
+                    (uid, sensor["sensor_id"], sensor["node_id"], 1, ts,
+                     round(value, 2), sensor["unit"], uid),
+                )
+
+    rain_row = con.execute(
+        "SELECT COUNT(*) FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+        "WHERE s.measure_type='rainfall_hourly'").fetchone()
+    if rain_row[0] == 0:
+        sensor = sensors.get("S-14")
+        rain = [3.2, 4.8, 6.1, 8.4, 12.6, 18.2, 24.5, 31.6, 28.4, 22.7, 18.5, 15.2,
+                12.8, 10.4, 9.1, 7.6, 6.2, 5.4, 4.8, 4.1, 3.6, 3.1, 2.8, 2.2]
+        scale = 267.4 / sum(rain)
+        base = datetime.now().replace(minute=0, second=0, microsecond=0)
+        for i, v in enumerate(rain):
+            ts = (base - timedelta(hours=23 - i)).isoformat(sep=" ")
+            uid = f"N-01:S-14:{ts}"
+            con.execute(
+                "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+                "SELECT ?,?,?,?,?,?,?,0 WHERE NOT EXISTS (SELECT 1 FROM reading WHERE reading_uid=?)",
+                (uid, sensor["sensor_id"], sensor["node_id"], 1, ts,
+                 round(v * scale, 2), sensor["unit"], uid),
+            )
+
+    # 扩展传感器（风速/风向/EC/NPK/降雨）补齐 24 小时小时级历史，保证所有图表都有趋势
+    extra_codes = ("S-07", "S-08", "S-09", "S-10", "S-11", "S-12", "S-13")
+    placeholders = ",".join("?" * len(extra_codes))
+    covered_hours = con.execute(
+        f"SELECT COUNT(DISTINCT substr(r.ts,1,13)) FROM reading r "
+        f"JOIN sensor s ON s.sensor_id=r.sensor_id "
+        f"WHERE s.sensor_code IN ({placeholders}) "
+        f"AND r.ts >= datetime('now','localtime','-24 hours')",
+        extra_codes).fetchone()[0]
+    if covered_hours < 20:
+        hist_ranges = {
+            "S-07": (3.2, 5.6), "S-08": (120, 180), "S-09": (90, 120),
+            "S-10": (22, 30), "S-11": (130, 160), "S-12": (1.4, 2.2), "S-13": (10, 28),
+        }
+        hist_base = datetime.now().replace(minute=0, second=0, microsecond=0)
+        for i in range(23, -1, -1):
+            ts = (hist_base - timedelta(hours=i)).isoformat(sep=" ")
+            phase = (23 - i) / 23.0
+            for code, (low, high) in hist_ranges.items():
+                sensor = sensors.get(code)
+                if not sensor:
+                    continue
+                mid, amp = (low + high) / 2, (high - low) / 2
+                if code in ("S-10", "S-11", "S-12"):
+                    value = mid + math.sin(phase * math.pi * 2) * amp * 0.25 + random.uniform(-0.2, 0.2)
+                elif code == "S-08":
+                    value = mid + math.sin(phase * math.pi * 1.5) * amp * 0.5 + random.uniform(-3, 3)
+                else:
+                    value = mid + math.sin(phase * math.pi * 1.2) * amp * 0.55 + random.uniform(-amp * 0.08, amp * 0.08)
+                uid = f"N-01:{code}:{ts}"
+                con.execute(
+                    "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+                    "SELECT ?,?,?,?,?,?,?,0 WHERE NOT EXISTS (SELECT 1 FROM reading WHERE reading_uid=?)",
+                    (uid, sensor["sensor_id"], sensor["node_id"], 1, ts,
+                     round(value, 2), sensor["unit"], uid),
+                )
+
+
+def ensure_camera_data(con: dbx.Connection, default_stream_url: str) -> None:
+    """初始化 4 路摄像头。第一路为真实 ESP32-S3 图传，其余为预留位。"""
+    if con.execute("SELECT COUNT(*) FROM camera").fetchone()[0] > 0:
+        return
+    ip = urlparse(default_stream_url).hostname or ""
+    cameras = [
+        (1, "微农园全景", ip, default_stream_url, "QVGA 320×240", 0),
+        (1, "A区种植区", "", "", "未接入", 2),
+        (1, "B区种植区", "", "", "未接入", 2),
+        (1, "温室育苗区", "", "", "未接入", 2),
+    ]
+    for farm_id, name, cam_ip, url, resolution, status in cameras:
+        con.execute(
+            "INSERT INTO camera (farm_id, name, ip, stream_url, resolution, status) VALUES (?,?,?,?,?,?)",
+            (farm_id, name, cam_ip, url, resolution, status),
+        )
+
+
+def normalize_camera_urls(con: dbx.Connection) -> None:
+    """把历史遗留的裸 IP 地址补全为 http://IP:81/stream。"""
+    rows = con.execute(
+        "SELECT camera_id, stream_url FROM camera "
+        "WHERE stream_url IS NOT NULL AND stream_url <> ''").fetchall()
+    for row in rows:
+        try:
+            normalized = normalize_stream_url(row["stream_url"])
+        except ValueError:
+            continue
+        if normalized != row["stream_url"]:
+            con.execute("UPDATE camera SET stream_url=?, ip=? WHERE camera_id=?",
+                        (normalized, urlparse(normalized).hostname or "", row["camera_id"]))
+
+
+def ensure_recent_demo_data() -> None:
+    """演示库闲置后自动补齐最近 1 小时数据，避免大屏和看板空白。"""
+    recent = query_one("SELECT COUNT(*) AS c FROM reading WHERE farm_id=1 "
+                       "AND ts >= datetime('now','localtime','-10 minutes')")["c"]
+    if recent:
+        return
+    node = query_one("SELECT status, last_heartbeat FROM sensor_node WHERE node_sn='N-01'")
+    if node and node["status"] == 1 and node["last_heartbeat"]:
+        try:
+            if parse_dt(node["last_heartbeat"]) > datetime.now() - timedelta(seconds=90):
+                return  # 真实硬件正在上报，不用演示数据覆盖
+        except (ValueError, TypeError):
+            pass
+    con = get_db()
+    ensure_screen_data(con)
+    con.commit()
+
+
+def normalize_stream_url(raw: str) -> str:
+    """把用户输入的 IP / URL 规范成该固件的 MJPEG 地址。
+
+    课程使用的 ESP32-S2 WEB CAM 固件：
+    - 实时流在 81 端口：http://IP:81/stream
+    - 抓拍在 80 端口：http://IP/capture
+    允许只填 IP，也允许填完整地址；显式指定端口时尊重用户设置。
+    """
+    value = (raw or "").strip()
+    if not value:
+        return ""
+    if "://" not in value:
+        value = "http://" + value
+    parsed = urlparse(value)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("视频流地址格式不正确")
+    path = parsed.path or "/"
+    if path in ("", "/") or path.rstrip("/") == "/capture":
+        path = "/stream"
+    port = parsed.port
+    if port is None and path.startswith("/stream"):
+        port = 81
+    netloc = parsed.hostname
+    if port:
+        netloc = f"{netloc}:{port}"
+    return urlunparse((parsed.scheme, netloc, path, "", parsed.query, ""))
+
+
+def camera_capture_url(stream_url: str) -> str:
+    """该固件的抓拍在 80 端口 /capture，流地址在 81 端口 /stream。"""
+    parsed = urlparse(stream_url or "")
+    if not parsed.hostname:
+        raise ValueError("摄像头地址未配置")
+    port = parsed.port
+    if port == 81:
+        port = None
+    netloc = parsed.hostname if not port else f"{parsed.hostname}:{port}"
+    return urlunparse((parsed.scheme or "http", netloc, "/capture", "", "", ""))
+
+
+def probe_camera(stream_url: str, timeout: float = 0.8) -> bool:
+    """只探测抓拍端口（通常 80），避免占用单客户端的 MJPEG 流端口。"""
+    try:
+        capture_url = camera_capture_url(stream_url)
+    except ValueError:
+        return False
+    parsed = urlparse(capture_url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return False
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        with socket.create_connection((parsed.hostname, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def init_db(config: dict, camera_url: str | None = None) -> None:
+    """建库建表；空库时写入演示数据。迁移后已有数据则跳过种子。"""
+    dbx.ensure_schema(config)
+    con = dbx.connect(config)
+    try:
+        # 用户
+        if con.execute("SELECT COUNT(*) FROM sys_user").fetchone()[0] == 0:
+            users = [
+                ("admin", "系统管理员", "13800000001", "admin123", "ADMIN"),
+                ("manager", "园区负责人", "13800000002", "manager123", "MANAGER"),
+                ("grower", "种植者", "13800000003", "grower123", "GROWER"),
+                ("viewer", "普通用户", "13800000004", "viewer123", "VIEWER"),
+            ]
+            for username, name, phone, password, role_code in users:
+                user_id = con.insert(
+                    "INSERT INTO sys_user (username, name, phone, password_hash, salt) VALUES (?,?,?,?,?)",
+                    (username, name, phone, generate_password_hash(password), "demo"),
+                )
+                role = con.execute("SELECT role_id FROM sys_role WHERE role_code=?", (role_code,)).fetchone()
+                if role:
+                    con.execute("INSERT INTO sys_user_role (user_id, role_id) VALUES (?,?)",
+                                (user_id, role["role_id"]))
+        # 园区与设备
+        if con.execute("SELECT COUNT(*) FROM farm").fetchone()[0] == 0:
+            con.execute(
+                "INSERT INTO farm (farm_code, name, longitude, latitude, area, owner_id, address, intro, is_public) "
+                "VALUES (?,?,?,?,?,?,?,?,?)",
+                ("F001", "微农园1号", 104.06, 30.67, 12.5, 2, "西南民族大学实验基地", "课程演示园区", 1),
+            )
+            con.execute(
+                "INSERT INTO gateway (gateway_sn, model, firmware, ip, mac, status, last_heartbeat, farm_id) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                ("GW-001", "ESP32-S3", "v1.0", "192.168.43.50", "AA:BB:CC:DD:EE:01", 1, now_iso(), 1),
+            )
+            nodes = [
+                ("N-01", "soil", "AA:BB:CC:DD:EE:11", "A区1号垄", 1, 86, -52, 1, 1),
+                ("N-02", "air", "AA:BB:CC:DD:EE:12", "A区气象架", 1, 92, -48, 1, 1),
+                ("N-03", "light", "AA:BB:CC:DD:EE:13", "A区中央", 1, 78, -60, 1, 1),
+            ]
+            for sn, typ, mac, loc, status, battery, rssi, gateway_id, farm_id in nodes:
+                con.execute(
+                    "INSERT INTO sensor_node (node_sn, node_type, mac, location, status, battery, rssi, "
+                    "last_heartbeat, gateway_id, farm_id) VALUES (?,?,?,?,?,?,?,?,?,?)",
+                    (sn, typ, mac, loc, status, battery, rssi, now_iso(), gateway_id, farm_id),
+                )
+            sensors = [
+                ("S-01", "soil_temperature", "℃", 5, 40, 0, 5, 1),
+                ("S-02", "soil_moisture", "%", 0, 100, 0, 5, 1),
+                ("S-03", "soil_ph", "pH", 3, 10, 0, 10, 1),
+                ("S-04", "air_temperature", "℃", -10, 50, 0, 5, 2),
+                ("S-05", "air_humidity", "%", 0, 100, 0, 5, 2),
+                ("S-06", "light", "lux", 0, 100000, 0, 5, 3),
+            ]
+            for code, mtype, unit, rmin, rmax, offset, period, node_id in sensors:
+                con.execute(
+                    "INSERT INTO sensor (sensor_code, measure_type, unit, range_min, range_max, "
+                    "calibration_offset, period_min, node_id) VALUES (?,?,?,?,?,?,?,?)",
+                    (code, mtype, unit, rmin, rmax, offset, period, node_id),
+                )
+            for metric, low, high in [("soil_moisture", 30, 70), ("soil_temperature", 10, 35),
+                                      ("air_temperature", 5, 40), ("light", 3000, 80000)]:
+                con.execute(
+                    "INSERT INTO threshold_rule (farm_id, metric, min_value, max_value, consecutive, notify_level) "
+                    "VALUES (?,?,?,?,?,?)", (1, metric, low, high, 3, 2),
+                )
+            # 初始化 24 小时历史数据
+            values = {"S-01": (19.0, 22.5), "S-02": (42.0, 50.0), "S-03": (5.1, 5.6),
+                      "S-04": (18.0, 23.0), "S-05": (58.0, 72.0), "S-06": (28000, 42000)}
+            base = datetime.now().replace(minute=0, second=0, microsecond=0)
+            for i in range(24, -1, -1):
+                ts = (base - timedelta(hours=i)).isoformat(sep=" ")
+                for sid, (lo, hi) in values.items():
+                    val = round(random.uniform(lo, hi), 2)
+                    uid = f"N-01:{sid}:{ts}"
+                    con.execute(
+                        "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+                        "SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM reading WHERE reading_uid=?)",
+                        (uid, int(sid.split("-")[1]),
+                         1 if sid in ("S-01", "S-02", "S-03") else (2 if sid in ("S-04", "S-05") else 3),
+                         1, ts, val,
+                         "%" if sid in ("S-02", "S-05") else ("℃" if sid in ("S-01", "S-04") else ""),
+                         0, uid),
+                    )
+            con.execute(
+                "INSERT INTO alarm (farm_id, node_id, alarm_type, level, threshold_value, current_value, status, message) "
+                "VALUES (?,?,?,?,?,?,?,?)",
+                (1, 1, "SOIL_MOISTURE_LOW", 2, 30, 28.4, 2, "A区1号垄土壤湿度低于下限 30%"),
+            )
+        ensure_screen_data(con)
+        ensure_camera_data(con, camera_url or os.environ.get("CAMERA_STREAM_URL", "http://192.168.43.10/stream"))
+        normalize_camera_urls(con)
+        con.commit()
+    finally:
+        con.close()
+
+
+# ------------------------------------------------------------------ 鉴权
+def login_required(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        if not session.get("user_id"):
+            return jsonify({"code": 40101, "message": "未登录或登录已过期", "data": None}), 401
+        return fn(*args, **kwargs)
+    return wrapper
+
+
+def current_user() -> dbx.Row | None:
+    uid = session.get("user_id")
+    return query_one("SELECT * FROM sys_user WHERE user_id=?", (uid,)) if uid else None
+
+
+def permissions_of(user_id: int) -> set[str]:
+    rows = query(
+        "SELECT p.code FROM sys_user_role ur "
+        "JOIN sys_role_permission rp ON rp.role_id=ur.role_id "
+        "JOIN sys_permission p ON p.permission_id=rp.permission_id "
+        "WHERE ur.user_id=?", (user_id,))
+    codes = {r["code"] for r in rows}
+    for r in query("SELECT r.role_code FROM sys_user_role ur JOIN sys_role r ON r.role_id=ur.role_id "
+                   "WHERE ur.user_id=?", (user_id,)):
+        codes |= ROLE_PERMISSIONS.get(r["role_code"], set())
+    return codes
+
+
+def has_permission(code: str) -> bool:
+    perms = permissions_of(session["user_id"])
+    return "*" in perms or code in perms
+
+
+def require_permission(code: str):
+    def deco(fn):
+        @wraps(fn)
+        @login_required
+        def wrapper(*args, **kwargs):
+            if not has_permission(code):
+                return jsonify({"code": 40301, "message": "无权限执行该操作", "data": None}), 403
+            return fn(*args, **kwargs)
+        return wrapper
+    return deco
+
+
+def audit(action: str, object_type: str = "", object_id: str = "", result: int = 1, detail: str = ""):
+    uid = session.get("user_id")
+    execute(
+        "INSERT INTO audit_log (user_id, action, object_type, object_id, ip, result, detail) "
+        "VALUES (?,?,?,?,?,?,?)",
+        (uid, action, object_type, object_id, request.remote_addr or "", result, detail),
+    )
+
+
+def ok(data=None, **extra):
+    body = {"code": 0, "message": "ok", "data": data}
+    body.update(extra)
+    return jsonify(body)
+
+
+def fail(code: int, message: str, status: int = 400):
+    return jsonify({"code": code, "message": message, "data": None}), status
+
+
+# ------------------------------------------------------------------ 通用能力
+LOGIN_FAILURES: dict[str, dict] = {}
+LOGIN_FAIL_LIMIT = 5
+LOGIN_LOCK_MINUTES = 15
+
+
+def login_lock_seconds(username: str) -> int:
+    item = LOGIN_FAILURES.get(username)
+    if not item or not item.get("until"):
+        return 0
+    left = (item["until"] - datetime.now()).total_seconds()
+    if left <= 0:
+        LOGIN_FAILURES.pop(username, None)
+        return 0
+    return int(left)
+
+
+def record_login_failure(username: str) -> None:
+    item = LOGIN_FAILURES.setdefault(username, {"count": 0, "until": None})
+    item["count"] += 1
+    if item["count"] >= LOGIN_FAIL_LIMIT:
+        item["until"] = datetime.now() + timedelta(minutes=LOGIN_LOCK_MINUTES)
+
+
+def clear_login_failures(username: str) -> None:
+    LOGIN_FAILURES.pop(username, None)
+
+
+def refresh_camera_status(camera: dbx.Row) -> int:
+    if not camera["stream_url"]:
+        status = 2
+    else:
+        status = 1 if probe_camera(camera["stream_url"]) else 0
+    if camera["status"] != status:
+        execute("UPDATE camera SET status=? WHERE camera_id=?", (status, camera["camera_id"]))
+    return status
+
+
+def camera_payload(camera: dbx.Row, include_url: bool = False) -> dict:
+    status = refresh_camera_status(camera)
+    data = {
+        "camera_id": camera["camera_id"],
+        "farm_id": camera["farm_id"],
+        "name": camera["name"],
+        "resolution": camera["resolution"],
+        "status": status,
+        "online": status == 1,
+        "configured": bool(camera["stream_url"]),
+        "stream": f"/api/cameras/{camera['camera_id']}/stream" if camera["stream_url"] else None,
+        "snapshot": f"/api/cameras/{camera['camera_id']}/snapshot",
+    }
+    if include_url:
+        data["stream_url"] = camera["stream_url"]
+        data["ip"] = camera["ip"]
+    return data
+
+
+def fetch_camera_image(camera: dbx.Row, timeout: float = 6) -> tuple[bytes, str]:
+    """从 ESP32 的 /capture 拉取一张 JPEG。"""
+    if not camera["stream_url"]:
+        raise ValueError("摄像头未配置")
+    url = camera_capture_url(camera["stream_url"])
+    req = urllib.request.Request(url, headers={"User-Agent": "MicroFarm/1.0"})
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        data = resp.read()
+        ctype = resp.headers.get_content_type() or "image/jpeg"
+    if not data:
+        raise ValueError("摄像头返回空图像")
+    if len(data) > 10 * 1024 * 1024:
+        raise ValueError("图像超过 10MB")
+    return data, ctype
+
+
+def snapshot_mjpeg_frames(camera: dbx.Row, interval: float = 1.0):
+    """81 端口流不可用时，用 80 端口抓拍拼成低频 MJPEG 保底画面。"""
+    boundary = "microfarmframe"
+    while True:
+        try:
+            data, _ = fetch_camera_image(camera, timeout=6)
+        except Exception:
+            time.sleep(2)
+            continue
+        yield (f"--{boundary}\r\nContent-Type: image/jpeg\r\n"
+               f"Content-Length: {len(data)}\r\n\r\n").encode() + data + b"\r\n"
+        time.sleep(interval)
+
+
+def mark_stale_devices_offline() -> None:
+    execute("UPDATE sensor_node SET status=2 WHERE status=1 AND "
+            "(last_heartbeat IS NULL OR last_heartbeat < datetime('now','localtime','-90 seconds'))")
+    execute("UPDATE gateway SET status=0 WHERE status=1 AND "
+            "(last_heartbeat IS NULL OR last_heartbeat < datetime('now','localtime','-90 seconds'))")
+
+
+def evaluate_threshold(farm_id: int, sensor: dbx.Row, node_id: int, value: float, ts: str) -> None:
+    """按 threshold_rule 判断连续越界，生成/关闭告警（FR-32）。"""
+    rule = query_one("SELECT * FROM threshold_rule WHERE farm_id=? AND metric=? AND enabled=1",
+                     (farm_id, sensor["measure_type"]))
+    if not rule:
+        return
+    low, high = rule["min_value"], rule["max_value"]
+    if low is None and high is None:
+        return
+    is_low = low is not None and value < low
+    is_high = high is not None and value > high
+    base_type = sensor["measure_type"].upper()
+    alarm_type = f"{base_type}_{'LOW' if is_low else 'HIGH'}"
+    if not (is_low or is_high):
+        execute("UPDATE alarm SET status=2, closed_at=? WHERE farm_id=? AND node_id=? "
+                "AND alarm_type IN (?,?) AND status=0",
+                (ts, farm_id, node_id, f"{base_type}_LOW", f"{base_type}_HIGH"))
+        return
+    rows = query("SELECT value FROM reading WHERE sensor_id=? AND ts<=? "
+                 "ORDER BY ts DESC, reading_id DESC",
+                 (sensor["sensor_id"], ts))[:rule["consecutive"]]
+    if len(rows) < rule["consecutive"]:
+        return
+    if not all((r["value"] < low) if is_low else (r["value"] > high) for r in rows):
+        return
+    if query_one("SELECT 1 FROM alarm WHERE farm_id=? AND node_id=? AND alarm_type=? AND status=0",
+                 (farm_id, node_id, alarm_type)):
+        return
+    name = SCREEN_METRICS.get(sensor["measure_type"], (sensor["measure_type"], ""))[0]
+    limit = low if is_low else high
+    message = f"{name}{'低于下限' if is_low else '高于上限'} {limit}，当前 {round(value, 2)}{sensor['unit']}"
+    execute("INSERT INTO alarm (farm_id, node_id, alarm_type, level, threshold_value, current_value, status, message, created_at) "
+            "VALUES (?,?,?,?,?,?,?,?,?)",
+            (farm_id, node_id, alarm_type, rule["notify_level"], limit, value, 0, message, ts))
+
+
+# ------------------------------------------------------------------ 路由
+def register_routes(app: Flask):
+    @app.before_request
+    def bind_db():
+        g.app = app
+
+    @app.teardown_appcontext
+    def close_db(exc):
+        db = g.pop("db", None)
+        if db is not None:
+            db.close()
+
+    @app.get("/")
+    def root():
+        # 首页直接进入数据大屏，登录入口在大屏右上角
+        return render_template("screen.html")
+
+    @app.get("/login")
+    def login_page():
+        return render_template("login.html")
+
+    @app.get("/dashboard")
+    def dashboard_page():
+        if not session.get("user_id"):
+            return redirect(url_for("login_page"))
+        return render_template("dashboard.html")
+
+    @app.get("/screen")
+    def screen_page():
+        return render_template("screen.html")
+
+    @app.get("/api/session")
+    def api_session():
+        uid = session.get("user_id")
+        if not uid:
+            return ok({"logged_in": False})
+        user = query_one("SELECT * FROM sys_user WHERE user_id=?", (uid,))
+        if not user or user["status"] != 1:
+            session.clear()
+            return ok({"logged_in": False})
+        role = query_one("SELECT r.role_code, r.role_name FROM sys_user_role ur JOIN sys_role r "
+                         "ON r.role_id=ur.role_id WHERE ur.user_id=?", (uid,))
+        return ok({"logged_in": True,
+                   "user": {"id": user["user_id"], "username": user["username"], "name": user["name"],
+                            "role": role["role_code"] if role else ""},
+                   "permissions": sorted(permissions_of(uid))})
+
+    # ---------------- 认证
+    @app.post("/api/auth/login")
+    def api_login():
+        body = request.get_json(silent=True) or request.form
+        username = (body.get("username") or "").strip()
+        password = body.get("password") or ""
+        locked = login_lock_seconds(username)
+        if locked:
+            return fail(42901, f"连续登录失败，账号已锁定，请 {max(1, locked // 60 + 1)} 分钟后再试", 423)
+        user = query_one("SELECT * FROM sys_user WHERE username=?", (username,))
+        if user is None or not check_password_hash(user["password_hash"], password):
+            record_login_failure(username)
+            if user:
+                execute("INSERT INTO audit_log (user_id, action, ip, result, detail) VALUES (?,?,?,?,?)",
+                        (user["user_id"], "LOGIN_FAIL", request.remote_addr or "", 0, "密码错误"))
+            left = LOGIN_FAIL_LIMIT - LOGIN_FAILURES.get(username, {}).get("count", 0)
+            if left <= 0:
+                if user:
+                    execute("INSERT INTO audit_log (user_id, action, ip, result, detail) VALUES (?,?,?,?,?)",
+                            (user["user_id"], "LOGIN_LOCKED", request.remote_addr or "", 0, "连续失败锁定 15 分钟"))
+                return fail(42901, f"连续登录失败 {LOGIN_FAIL_LIMIT} 次，账号已锁定 {LOGIN_LOCK_MINUTES} 分钟", 423)
+            return fail(40101, f"账号或密码错误，还可尝试 {left} 次", 401)
+        if user["status"] != 1:
+            return fail(40301, "账号已被禁用", 403)
+        clear_login_failures(username)
+        session.permanent = True
+        session["user_id"] = user["user_id"]
+        execute("UPDATE sys_user SET last_login_at=? WHERE user_id=?", (now_iso(), user["user_id"]))
+        audit("LOGIN_SUCCESS", "sys_user", str(user["user_id"]))
+        return ok({"user": {"id": user["user_id"], "username": user["username"], "name": user["name"],
+                            "role": query_one("SELECT r.role_code FROM sys_user_role ur JOIN sys_role r "
+                                              "ON r.role_id=ur.role_id WHERE ur.user_id=?",
+                                              (user["user_id"],))["role_code"]},
+                   "permissions": sorted(permissions_of(user["user_id"]))})
+
+    @app.post("/api/auth/logout")
+    @login_required
+    def api_logout():
+        audit("LOGOUT")
+        session.clear()
+        return ok()
+
+    @app.get("/api/me")
+    @login_required
+    def api_me():
+        user = current_user()
+        role = query_one("SELECT r.role_code, r.role_name FROM sys_user_role ur JOIN sys_role r "
+                         "ON r.role_id=ur.role_id WHERE ur.user_id=?", (user["user_id"],))
+        return ok({"id": user["user_id"], "username": user["username"], "name": user["name"],
+                   "role": role["role_code"] if role else "", "permissions": sorted(permissions_of(user["user_id"]))})
+
+    @app.post("/api/me/password")
+    @login_required
+    def api_change_password():
+        body = request.get_json(silent=True) or {}
+        old_password = body.get("old_password") or ""
+        new_password = body.get("new_password") or ""
+        user = current_user()
+        if not check_password_hash(user["password_hash"], old_password):
+            return fail(40102, "原密码不正确", 401)
+        if len(new_password) < 8 or not any(c.isalpha() for c in new_password) \
+                or not any(c.isdigit() for c in new_password):
+            return fail(42201, "新密码至少 8 位，且同时包含字母和数字", 422)
+        execute("UPDATE sys_user SET password_hash=?, updated_at=? WHERE user_id=?",
+                (generate_password_hash(new_password), now_iso(), user["user_id"]))
+        audit("PASSWORD_CHANGE", "sys_user", str(user["user_id"]))
+        return ok({"user_id": user["user_id"]})
+
+    @app.get("/api/roles")
+    @login_required
+    def api_roles():
+        rows = query("SELECT role_id, role_code, role_name, description FROM sys_role ORDER BY role_id")
+        return ok([dict(r) for r in rows])
+
+    @app.get("/api/users")
+    @require_permission("user:manage")
+    def api_users():
+        rows = query(
+            "SELECT u.user_id, u.username, u.name, u.phone, u.email, u.status, u.last_login_at, u.created_at "
+            "FROM sys_user u ORDER BY u.user_id")
+        role_rows = query(
+            "SELECT ur.user_id, r.role_code FROM sys_user_role ur "
+            "JOIN sys_role r ON r.role_id=ur.role_id ORDER BY r.role_id")
+        role_map: dict[int, list[str]] = {}
+        for rr in role_rows:
+            role_map.setdefault(rr["user_id"], []).append(rr["role_code"])
+        users = [{**dict(r), "roles": ",".join(role_map.get(r["user_id"], []))} for r in rows]
+        return ok(users)
+
+    @app.post("/api/users")
+    @require_permission("user:manage")
+    def api_create_user():
+        body = request.get_json(silent=True) or {}
+        username = (body.get("username") or "").strip()
+        name = (body.get("name") or "").strip()
+        password = body.get("password") or ""
+        role_code = (body.get("role_code") or "VIEWER").upper()
+        if not username or not name:
+            return fail(42201, "账号和姓名必填", 422)
+        if len(password) < 6:
+            return fail(42201, "初始密码至少 6 位", 422)
+        role = query_one("SELECT * FROM sys_role WHERE role_code=?", (role_code,))
+        if not role:
+            return fail(42201, "角色不存在", 422)
+        if query_one("SELECT 1 FROM sys_user WHERE username=?", (username,)):
+            return fail(40901, "账号已存在", 409)
+        try:
+            user_id = execute(
+                "INSERT INTO sys_user (username, name, phone, email, password_hash, salt, status) "
+                "VALUES (?,?,?,?,?,?,1)",
+                (username, name, body.get("phone") or None, body.get("email") or None,
+                 generate_password_hash(password), "demo"))
+        except dbx.IntegrityError:
+            return fail(40901, "手机号已存在", 409)
+        execute("INSERT INTO sys_user_role (user_id, role_id) VALUES (?,?)", (user_id, role["role_id"]))
+        audit("USER_CREATE", "sys_user", str(user_id))
+        return ok({"user_id": user_id})
+
+    @app.put("/api/users/<int:user_id>")
+    @require_permission("user:manage")
+    def api_update_user(user_id):
+        user = query_one("SELECT * FROM sys_user WHERE user_id=?", (user_id,))
+        if not user:
+            return fail(40401, "用户不存在", 404)
+        body = request.get_json(silent=True) or {}
+        status = int(body.get("status", user["status"]))
+        if user_id == session.get("user_id") and status != 1:
+            return fail(42201, "不能禁用当前登录账号", 422)
+        role_code = (body.get("role_code") or "").upper()
+        role = None
+        if role_code:
+            role = query_one("SELECT * FROM sys_role WHERE role_code=?", (role_code,))
+            if not role:
+                return fail(42201, "角色不存在", 422)
+        try:
+            execute("UPDATE sys_user SET name=?, phone=?, email=?, status=?, updated_at=? WHERE user_id=?",
+                    (body.get("name", user["name"]), body.get("phone", user["phone"]),
+                     body.get("email", user["email"]), status, now_iso(), user_id))
+        except dbx.IntegrityError:
+            return fail(40901, "手机号已存在", 409)
+        password = body.get("password")
+        if password:
+            if len(password) < 6:
+                return fail(42201, "密码至少 6 位", 422)
+            execute("UPDATE sys_user SET password_hash=? WHERE user_id=?",
+                    (generate_password_hash(password), user_id))
+        if role:
+            execute("DELETE FROM sys_user_role WHERE user_id=?", (user_id,))
+            execute("INSERT INTO sys_user_role (user_id, role_id) VALUES (?,?)", (user_id, role["role_id"]))
+        audit("USER_UPDATE", "sys_user", str(user_id))
+        return ok({"user_id": user_id})
+
+    @app.delete("/api/users/<int:user_id>")
+    @require_permission("user:manage")
+    def api_delete_user(user_id):
+        user = query_one("SELECT * FROM sys_user WHERE user_id=?", (user_id,))
+        if not user:
+            return fail(40401, "用户不存在", 404)
+        if user_id == session.get("user_id"):
+            return fail(42201, "不能删除当前登录账号", 422)
+        is_admin = query_one(
+            "SELECT 1 FROM sys_user_role ur JOIN sys_role r ON r.role_id=ur.role_id "
+            "WHERE ur.user_id=? AND r.role_code='ADMIN'", (user_id,))
+        if is_admin and user["status"] == 1:
+            others = query_one(
+                "SELECT COUNT(*) AS c FROM sys_user u JOIN sys_user_role ur ON ur.user_id=u.user_id "
+                "JOIN sys_role r ON r.role_id=ur.role_id "
+                "WHERE r.role_code='ADMIN' AND u.status=1 AND u.user_id<>?", (user_id,))["c"]
+            if others == 0:
+                return fail(42201, "至少需要保留一个启用的管理员账号", 422)
+        owned = query_one("SELECT COUNT(*) AS c FROM farm WHERE owner_id=?", (user_id,))["c"]
+        if owned:
+            return fail(40901, "该用户名下还有微农园，请先转移或删除微农园，或将账号改为禁用", 409)
+        tasks = query_one("SELECT COUNT(*) AS c FROM irrigation_task WHERE operator_id=?", (user_id,))["c"]
+        if tasks:
+            return fail(40901, "该用户存在灌溉任务记录，为保证审计完整不能删除，请改为禁用", 409)
+        try:
+            execute("DELETE FROM sys_user_role WHERE user_id=?", (user_id,))
+            execute("DELETE FROM sys_user WHERE user_id=?", (user_id,))
+        except dbx.IntegrityError:
+            return fail(40901, "该用户仍被其他业务数据引用，无法删除，请改为禁用", 409)
+        audit("USER_DELETE", "sys_user", str(user_id), detail=user["username"])
+        return ok({"user_id": user_id})
+
+    # ---------------- 园区
+    @app.get("/api/farms")
+    @login_required
+    def api_farms():
+        user = current_user()
+        if has_permission("user:manage"):
+            rows = query("SELECT * FROM farm WHERE status=1 ORDER BY farm_id")
+        else:
+            rows = query("SELECT * FROM farm WHERE status=1 AND (owner_id=? OR is_public=1) ORDER BY farm_id",
+                         (user["user_id"],))
+        return ok([dict(r) for r in rows])
+
+    @app.post("/api/farms")
+    @require_permission("farm:edit")
+    def api_create_farm():
+        body = request.get_json(silent=True) or {}
+        name = (body.get("name") or "").strip()
+        try:
+            lon = float(body.get("longitude"))
+            lat = float(body.get("latitude"))
+            area = float(body.get("area") or 0)
+        except (TypeError, ValueError):
+            return fail(42201, "经纬度或面积格式不正确", 422)
+        if not name or not (-180 <= lon <= 180) or not (-90 <= lat <= 90):
+            return fail(42201, "园区名称或经纬度不合法", 422)
+        owner_id = int(body.get("owner_id") or session["user_id"])
+        if query_one("SELECT 1 FROM farm WHERE owner_id=? AND name=?", (owner_id, name)):
+            return fail(40901, "同一所有者下园区名称重复", 409)
+        farm_id = execute(
+            "INSERT INTO farm (farm_code, name, longitude, latitude, area, owner_id, address, intro) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (body.get("farm_code") or f"F{uuid.uuid4().hex[:6].upper()}", name, lon, lat, area,
+             owner_id, body.get("address") or "", body.get("intro") or ""),
+        )
+        audit("FARM_CREATE", "farm", str(farm_id))
+        return ok({"farm_id": farm_id, "name": name})
+
+    @app.put("/api/farms/<int:farm_id>")
+    @require_permission("farm:edit")
+    def api_update_farm(farm_id):
+        farm = query_one("SELECT * FROM farm WHERE farm_id=? AND status=1", (farm_id,))
+        if not farm:
+            return fail(40401, "园区不存在", 404)
+        if not has_permission("user:manage") and farm["owner_id"] != session["user_id"]:
+            return fail(40301, "无权修改该园区", 403)
+        body = request.get_json(silent=True) or {}
+        name = (body.get("name") or farm["name"]).strip()
+        try:
+            lon = float(body.get("longitude", farm["longitude"]))
+            lat = float(body.get("latitude", farm["latitude"]))
+            area = float(body.get("area", farm["area"] or 0))
+        except (TypeError, ValueError):
+            return fail(42201, "经纬度或面积格式不正确", 422)
+        if not name or not (-180 <= lon <= 180) or not (-90 <= lat <= 90):
+            return fail(42201, "园区名称或经纬度不合法", 422)
+        execute("UPDATE farm SET name=?, longitude=?, latitude=?, area=?, address=?, intro=?, updated_at=? "
+                "WHERE farm_id=?",
+                (name, lon, lat, area, body.get("address", farm["address"]),
+                 body.get("intro", farm["intro"]), now_iso(), farm_id))
+        audit("FARM_UPDATE", "farm", str(farm_id))
+        return ok({"farm_id": farm_id})
+
+    @app.delete("/api/farms/<int:farm_id>")
+    @require_permission("farm:edit")
+    def api_delete_farm(farm_id):
+        farm = query_one("SELECT * FROM farm WHERE farm_id=? AND status=1", (farm_id,))
+        if not farm:
+            return fail(40401, "园区不存在", 404)
+        if not has_permission("user:manage") and farm["owner_id"] != session["user_id"]:
+            return fail(40301, "无权删除该园区", 403)
+        online = query_one("SELECT COUNT(*) AS c FROM sensor_node WHERE farm_id=? AND status=1", (farm_id,))["c"]
+        execute("UPDATE farm SET status=0, updated_at=? WHERE farm_id=?", (now_iso(), farm_id))
+        audit("FARM_DELETE", "farm", str(farm_id), detail=f"online_nodes={online}")
+        return ok({"farm_id": farm_id, "online_nodes": online})
+
+    @app.get("/api/farms/compare")
+    @login_required
+    def api_compare_farms():
+        ids = [int(x) for x in (request.args.get("ids") or "1").split(",") if x.strip().isdigit()][:4]
+        result = []
+        for farm_id in ids:
+            farm = query_one("SELECT * FROM farm WHERE farm_id=? AND status=1", (farm_id,))
+            if not farm:
+                continue
+            row = query_one(
+                "SELECT ROUND(AVG(CASE WHEN s.measure_type='air_temperature' THEN r.value END),1) AS temp, "
+                "ROUND(AVG(CASE WHEN s.measure_type='air_humidity' THEN r.value END),1) AS humi, "
+                "ROUND(AVG(CASE WHEN s.measure_type='soil_moisture' THEN r.value END),1) AS moisture "
+                "FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                "WHERE r.farm_id=? AND r.ts >= datetime('now','localtime','-24 hours') AND r.quality<>2",
+                (farm_id,))
+            alarms = query_one("SELECT COUNT(*) AS c FROM alarm WHERE farm_id=? AND status=0", (farm_id,))["c"]
+            result.append({"farm_id": farm_id, "name": farm["name"], "temperature": row["temp"],
+                           "humidity": row["humi"], "soil_moisture": row["moisture"], "open_alarms": alarms})
+        return ok(result)
+
+    @app.get("/api/farms/<int:farm_id>/dashboard")
+    @login_required
+    def api_dashboard(farm_id):
+        if farm_id == 1:
+            ensure_recent_demo_data()
+        farm = query_one("SELECT * FROM farm WHERE farm_id=? AND status=1", (farm_id,))
+        if not farm:
+            return fail(40401, "园区不存在", 404)
+        if not has_permission("user:manage") and farm["owner_id"] != session["user_id"] and not farm["is_public"]:
+            return fail(40301, "无权查看该园区", 403)
+        latest = query(
+            "SELECT s.measure_type, r.value, r.unit, r.ts FROM reading r "
+            "JOIN sensor s ON s.sensor_id=r.sensor_id "
+            "WHERE r.farm_id=? AND r.quality<>2 AND r.ts=(SELECT MAX(ts) FROM reading r2 "
+            "WHERE r2.sensor_id=r.sensor_id) ORDER BY s.sensor_id", (farm_id,))
+        nodes = query("SELECT status, COUNT(*) AS c FROM sensor_node WHERE farm_id=? GROUP BY status", (farm_id,))
+        node_map = {r["status"]: r["c"] for r in nodes}
+        alarms = query("SELECT a.*, n.node_sn FROM alarm a LEFT JOIN sensor_node n ON n.node_id=a.node_id "
+                       "WHERE a.farm_id=? ORDER BY a.created_at DESC LIMIT 8", (farm_id,))
+        return ok({"farm": dict(farm), "latest": [dict(r) for r in latest],
+                   "online": node_map.get(1, 0), "offline": node_map.get(2, 0),
+                   "total_nodes": sum(node_map.values()),
+                   "open_alarms": query_one("SELECT COUNT(*) AS c FROM alarm WHERE farm_id=? AND status=0",
+                                            (farm_id,))["c"],
+                   "alarms": [dict(r) for r in alarms]})
+
+    @app.get("/api/farms/<int:farm_id>/history")
+    @login_required
+    def api_history(farm_id):
+        if farm_id == 1:
+            ensure_recent_demo_data()
+        metric = request.args.get("metric", "soil_moisture")
+        try:
+            hours = min(max(int(request.args.get("hours", 24)), 1), 720)
+        except ValueError:
+            hours = 24
+        since = (datetime.now() - timedelta(hours=hours)).isoformat(sep=" ")
+        if hours <= 6:
+            bucket = "substr(r.ts, 1, 16)"
+        elif hours <= 48:
+            bucket = "substr(r.ts, 1, 13)"
+        else:
+            bucket = "substr(r.ts, 1, 10)"
+        rows = query(
+            f"SELECT MIN(r.ts) AS ts, ROUND(AVG(r.value),2) AS value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+            f"WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? AND r.quality<>2 "
+            f"GROUP BY {bucket} ORDER BY MIN(r.ts)", (farm_id, metric, since))
+        stats = query_one(
+            "SELECT ROUND(MIN(r.value),2) AS min_value, ROUND(MAX(r.value),2) AS max_value, "
+            "ROUND(AVG(r.value),2) AS avg_value, COUNT(*) AS count FROM reading r "
+            "JOIN sensor s ON s.sensor_id=r.sensor_id "
+            "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? AND r.quality<>2",
+            (farm_id, metric, since))
+        return ok({"metric": metric, "hours": hours, "points": [dict(r) for r in rows],
+                   "stats": dict(stats) if stats else {}})
+
+    @app.get("/api/farms/<int:farm_id>/history/all")
+    @login_required
+    def api_history_all(farm_id):
+        if farm_id == 1:
+            ensure_recent_demo_data()
+        try:
+            hours = min(max(int(request.args.get("hours", 24)), 1), 720)
+        except ValueError:
+            hours = 24
+        since = (datetime.now() - timedelta(hours=hours)).isoformat(sep=" ")
+        if hours <= 6:
+            bucket = "substr(r.ts, 1, 16)"
+        elif hours <= 48:
+            bucket = "substr(r.ts, 1, 13)"
+        else:
+            bucket = "substr(r.ts, 1, 10)"
+        metrics = dict(SCREEN_METRICS)
+        metrics["rainfall_hourly"] = ("小时降雨", "mm")
+        series = {}
+        latest = {}
+        for metric, (name, unit) in metrics.items():
+            rows = query(
+                f"SELECT MIN(r.ts) AS ts, ROUND(AVG(r.value),2) AS value FROM reading r "
+                f"JOIN sensor s ON s.sensor_id=r.sensor_id "
+                f"WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? AND r.quality<>2 "
+                f"GROUP BY {bucket} ORDER BY MIN(r.ts)", (farm_id, metric, since))
+            series[metric] = {"name": name, "unit": unit, "points": [dict(r) for r in rows]}
+            last = query_one(
+                "SELECT r.value, r.ts, s.unit FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                "WHERE r.farm_id=? AND s.measure_type=? AND r.quality<>2 ORDER BY r.ts DESC LIMIT 1",
+                (farm_id, metric))
+            latest[metric] = {"name": name, "unit": last["unit"] if last else unit,
+                              "value": round(last["value"], 2) if last else None,
+                              "ts": last["ts"] if last else None}
+        return ok({"farm_id": farm_id, "hours": hours, "series": series, "latest": latest})
+
+    def csv_response(filename: str, header: list, rows: list):
+        buf = io.StringIO()
+        writer = csv.writer(buf)
+        writer.writerow(header)
+        writer.writerows(rows)
+        resp = Response("\ufeff" + buf.getvalue(), content_type="text/csv; charset=utf-8")
+        resp.headers["Content-Disposition"] = f"attachment; filename={filename}"
+        return resp
+
+    @app.get("/api/export/history.csv")
+    @require_permission("data:export")
+    def export_history_csv():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        metric = request.args.get("metric", "soil_moisture")
+        hours = min(max(request.args.get("hours", 24, type=int), 1), 720)
+        since = (datetime.now() - timedelta(hours=hours)).isoformat(sep=" ")
+        rows = query(
+            "SELECT MIN(r.ts), ROUND(AVG(r.value),2), s.unit FROM reading r "
+            "JOIN sensor s ON s.sensor_id=r.sensor_id "
+            "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? AND r.quality<>2 "
+            "GROUP BY substr(r.ts, 1, 13), s.unit ORDER BY MIN(r.ts)",
+            (farm_id, metric, since))
+        return csv_response(f"history_{metric}_{hours}h.csv", ["时间", "数值", "单位"],
+                            [[r[0], r[1], r[2]] for r in rows])
+
+    @app.get("/api/export/alarms.csv")
+    @require_permission("data:export")
+    def export_alarms_csv():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        rows = query("SELECT a.created_at, a.alarm_type, a.level, a.current_value, a.status, a.message, n.node_sn "
+                     "FROM alarm a LEFT JOIN sensor_node n ON n.node_id=a.node_id "
+                     "WHERE a.farm_id=? ORDER BY a.created_at DESC LIMIT 1000", (farm_id,))
+        return csv_response("alarms.csv", ["时间", "类型", "等级", "当前值", "状态", "内容", "节点"],
+                            [[r[0], r[1], r[2], r[3], "待处理" if r[4] == 0 else ("已确认" if r[4] == 1 else "已关闭"),
+                              r[5], r[6]] for r in rows])
+
+    @app.get("/api/export/audit.csv")
+    @require_permission("audit:view")
+    def export_audit_csv():
+        rows = query("SELECT a.created_at, u.username, a.action, a.object_type, a.object_id, a.result, a.ip "
+                     "FROM audit_log a LEFT JOIN sys_user u ON u.user_id=a.user_id "
+                     "ORDER BY a.log_id DESC LIMIT 5000")
+        return csv_response("audit_logs.csv", ["时间", "用户", "动作", "对象类型", "对象", "结果", "IP"],
+                            [[r[0], r[1] or "", r[2], r[3], r[4], "成功" if r[5] else "失败", r[6]] for r in rows])
+
+    # ---------------- 数据大屏
+    @app.get("/api/screen/farms")
+    def api_screen_farms():
+        """大屏数据源列表：仅返回公开的微农园，未登录也可切换查看。"""
+        rows = query("SELECT farm_id, name FROM farm WHERE status=1 AND is_public=1 ORDER BY farm_id")
+        return ok([dict(r) for r in rows])
+
+    @app.get("/api/screen/dashboard")
+    def api_screen_dashboard():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        farm = query_one("SELECT farm_id, name FROM farm WHERE farm_id=? AND status=1", (farm_id,))
+        if not farm:
+            return fail(40401, "微农园不存在", 404)
+        mark_stale_devices_offline()
+        if farm_id == 1:
+            ensure_recent_demo_data()
+        latest = {}
+        for metric, (name, default_unit) in SCREEN_METRICS.items():
+            row = query_one(
+                "SELECT r.value, r.ts, s.unit FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                "WHERE r.farm_id=? AND s.measure_type=? ORDER BY r.ts DESC LIMIT 1", (farm_id, metric))
+            latest[metric] = {
+                "name": name,
+                "value": round(row["value"], 2) if row else None,
+                "unit": row["unit"] if row else default_unit,
+                "ts": row["ts"] if row else None,
+            }
+        trends = {}
+        for metric in SCREEN_METRICS:
+            rows = query(
+                "SELECT r.ts, r.value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                "WHERE r.farm_id=? AND s.measure_type=? "
+                "AND r.ts >= datetime('now','localtime','-65 minutes') ORDER BY r.ts", (farm_id, metric))
+            trends[metric] = [{"ts": r["ts"], "value": round(r["value"], 2)} for r in rows]
+        rain = query(
+            "SELECT r.ts, r.value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+            "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' ORDER BY r.ts DESC LIMIT 24",
+            (farm_id,))
+        rain = list(reversed([{"ts": r["ts"], "value": round(r["value"], 2)} for r in rain]))
+        today = datetime.now().strftime("%Y-%m-%d")
+        avg_temp = query_one(
+            "SELECT ROUND(AVG(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+            "WHERE r.farm_id=? AND s.measure_type='air_temperature' "
+            "AND r.ts >= datetime('now','localtime','-60 minutes')", (farm_id,))["v"]
+        avg_humi = query_one(
+            "SELECT ROUND(AVG(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+            "WHERE r.farm_id=? AND s.measure_type='air_humidity' "
+            "AND r.ts >= datetime('now','localtime','-60 minutes')", (farm_id,))["v"]
+        online = query_one("SELECT COUNT(*) AS c FROM sensor_node WHERE status=1 AND farm_id=?",
+                           (farm_id,))["c"]
+        rain_total = query_one(
+            "SELECT ROUND(SUM(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+            "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' "
+            "AND r.ts >= datetime('now','localtime','-24 hours')", (farm_id,))["v"] or 0
+        alarms_today = query_one(
+            "SELECT COUNT(*) AS c FROM alarm WHERE status=0 AND farm_id=? AND date(created_at)=?",
+            (farm_id, today))["c"]
+        device_row = query_one(
+            "SELECT node_sn AS device_id, node_sn AS name, location, status, last_heartbeat AS last_seen "
+            "FROM sensor_node WHERE farm_id=? ORDER BY CASE WHEN status=1 THEN 0 ELSE 1 END, node_id LIMIT 1",
+            (farm_id,))
+        device = None
+        if device_row:
+            device = dict(device_row)
+            device["status"] = "online" if device["status"] == 1 else "offline"
+        alert_rows = query(
+            "SELECT alarm_id, level, message, created_at, status FROM alarm "
+            "WHERE status=0 AND farm_id=? ORDER BY created_at DESC LIMIT 5", (farm_id,))
+        alerts = [{"id": a["alarm_id"], "level": "info" if a["level"] == 1 else "warning",
+                   "message": a["message"], "created_at": a["created_at"], "resolved": a["status"] != 0}
+                  for a in alert_rows]
+        cam_total = query_one("SELECT COUNT(*) AS c FROM camera WHERE farm_id=?", (farm_id,))["c"]
+        cam_online = query_one("SELECT COUNT(*) AS c FROM camera WHERE status=1 AND farm_id=?",
+                               (farm_id,))["c"]
+        return jsonify({
+            "code": 0,
+            "farm": {"farm_id": farm["farm_id"], "name": farm["name"]},
+            "summary": {"avg_temperature": avg_temp, "avg_humidity": avg_humi,
+                        "online_devices": online, "rain_today": rain_total, "alarms_today": alarms_today},
+            "latest": latest,
+            "trends": trends,
+            "rain": rain,
+            "nutrients": {"n": latest["soil_n"]["value"], "p": latest["soil_p"]["value"],
+                          "k": latest["soil_k"]["value"]},
+            "device": device,
+            "alerts": alerts,
+            "cameras": {"total": cam_total, "online": cam_online},
+            "system": {
+                "stack": "ESP32-S3 / 电脑模拟节点 + MicroPython/Python + HTTP + Flask + SQLite/SQL Server + Canvas",
+                "link": "节点（ESP32 或电脑端同一协议客户端）→ HTTP → Flask → 数据库 → Web 大屏",
+                "period": "采集 10 秒 / 上报 1 分钟",
+                "video": f"{cam_total} 路视频接入，当前在线 {cam_online} 路",
+            },
+            "server_time": now_iso(),
+        })
+
+    @app.post("/api/screen/simulate")
+    def api_screen_simulate():
+        body = request.get_json(silent=True) or {}
+        try:
+            farm_id = int(body.get("farm_id", 1))
+        except (TypeError, ValueError):
+            farm_id = 1
+        if farm_id != 1:
+            return fail(42201, "仅 Computer 微农园支持大屏模拟采集", 422)
+        ts = now_iso()
+        sensors = query(
+            "SELECT s.sensor_id, s.sensor_code, s.measure_type, s.node_id, s.unit, n.node_sn "
+            "FROM sensor s JOIN sensor_node n ON n.node_id=s.node_id "
+            "WHERE n.farm_id=? AND s.sensor_code BETWEEN 'S-01' AND 'S-13'", (farm_id,))
+        for sensor in sensors:
+            last = query_one(
+                "SELECT value FROM reading WHERE sensor_id=? ORDER BY ts DESC LIMIT 1",
+                (sensor["sensor_id"],))
+            base = last["value"] if last else 0
+            delta = max(abs(base) * 0.006, 0.02)
+            value = round(base + random.uniform(-delta, delta), 2)
+            uid = f"{sensor['node_sn']}:{sensor['sensor_code']}:{ts}"
+            get_db().execute(
+                "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+                "SELECT ?,?,?,?,?,?,?,0 WHERE NOT EXISTS (SELECT 1 FROM reading WHERE reading_uid=?)",
+                (uid, sensor["sensor_id"], sensor["node_id"], farm_id, ts, value, sensor["unit"], uid))
+            evaluate_threshold(farm_id, sensor, sensor["node_id"], value, ts)
+        get_db().execute(
+            "UPDATE sensor_node SET status=1, last_heartbeat=? WHERE node_sn='N-01'", (ts,))
+        get_db().execute(
+            "UPDATE gateway SET status=1, last_heartbeat=? WHERE farm_id=?", (ts, farm_id))
+        get_db().commit()
+        return ok({"server_time": ts, "inserted": len(sensors), "farm_id": farm_id})
+
+    # ---------------- 摄像头与视频
+    @app.get("/uploads/<path:filename>")
+    def uploaded_file(filename):
+        return send_from_directory(app.config["UPLOAD_DIR"], filename)
+
+    @app.get("/api/cameras")
+    def api_cameras():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        rows = query("SELECT * FROM camera WHERE farm_id=? ORDER BY camera_id", (farm_id,))
+        include_url = bool(session.get("user_id")) and has_permission("video:view")
+        return ok([camera_payload(c, include_url) for c in rows])
+
+    @app.get("/api/cameras/<int:camera_id>")
+    def api_camera_detail(camera_id):
+        camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
+        if not camera:
+            return fail(40401, "摄像头不存在", 404)
+        include_url = bool(session.get("user_id")) and has_permission("video:view")
+        return ok(camera_payload(camera, include_url))
+
+    @app.get("/api/cameras/<int:camera_id>/stream")
+    def api_camera_stream(camera_id):
+        camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
+        if not camera or not camera["stream_url"]:
+            return fail(40401, "摄像头未配置视频流", 404)
+        req = urllib.request.Request(camera["stream_url"], headers={"User-Agent": "MicroFarm/1.0"})
+        try:
+            upstream = urllib.request.urlopen(req, timeout=6)
+        except (urllib.error.URLError, OSError, ValueError):
+            # 81 端口 MJPEG 不可用时，用 80 端口抓拍保底，约 1 帧/秒
+            resp = Response(stream_with_context(snapshot_mjpeg_frames(camera)),
+                            content_type="multipart/x-mixed-replace; boundary=microfarmframe")
+            resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+            resp.headers["X-Accel-Buffering"] = "no"
+            resp.headers["X-Stream-Mode"] = "snapshot"
+            return resp
+        execute("UPDATE camera SET status=1 WHERE camera_id=?", (camera_id,))
+        content_type = upstream.headers.get("Content-Type") or \
+            "multipart/x-mixed-replace; boundary=1221"
+
+        def generate():
+            try:
+                while True:
+                    chunk = upstream.read(4096)
+                    if not chunk:
+                        break
+                    yield chunk
+            except (OSError, ValueError):
+                pass
+            finally:
+                try:
+                    upstream.close()
+                except Exception:
+                    pass
+
+        resp = Response(stream_with_context(generate()), content_type=content_type)
+        resp.headers["Cache-Control"] = "no-store, no-cache, must-revalidate"
+        resp.headers["X-Accel-Buffering"] = "no"
+        return resp
+
+    @app.post("/api/cameras/<int:camera_id>/snapshot")
+    @require_permission("video:view")
+    def api_camera_snapshot(camera_id):
+        camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
+        if not camera:
+            return fail(40401, "摄像头不存在", 404)
+        try:
+            data, ctype = fetch_camera_image(camera)
+        except Exception as exc:
+            execute("UPDATE camera SET status=0 WHERE camera_id=?", (camera_id,))
+            return fail(50301, f"抓拍失败：{exc}", 503)
+        ext = ".png" if "png" in ctype else ".jpg"
+        filename = f"camera_{camera_id}_{datetime.now():%Y%m%d%H%M%S}{ext}"
+        (Path(app.config["UPLOAD_DIR"]) / filename).write_bytes(data)
+        ts = now_iso()
+        record_id = execute(
+            "INSERT INTO video_record (camera_id, file_path, start_time, end_time, file_size, status) "
+            "VALUES (?,?,?,?,?,1)", (camera_id, filename, ts, ts, len(data)))
+        execute("UPDATE camera SET status=1 WHERE camera_id=?", (camera_id,))
+        audit("CAMERA_SNAPSHOT", "camera", str(camera_id), detail=filename)
+        return ok({"record_id": record_id, "image_url": f"/uploads/{filename}",
+                   "file_size": len(data), "created_at": ts})
+
+    @app.get("/api/video-records")
+    @require_permission("video:view")
+    def api_video_records():
+        camera_id = request.args.get("camera_id", type=int)
+        sql = ("SELECT v.*, c.name AS camera_name FROM video_record v "
+               "JOIN camera c ON c.camera_id=v.camera_id")
+        args = []
+        if camera_id:
+            sql += " WHERE v.camera_id=?"
+            args.append(camera_id)
+        sql += " ORDER BY v.record_id DESC LIMIT 100"
+        rows = query(sql, args)
+        return ok([{**dict(r), "image_url": f"/uploads/{r['file_path']}"} for r in rows])
+
+    @app.post("/api/cameras")
+    @require_permission("device:edit")
+    def api_create_camera():
+        body = request.get_json(silent=True) or {}
+        name = (body.get("name") or "").strip()
+        stream_url = (body.get("stream_url") or "").strip()
+        if not name:
+            return fail(42201, "摄像头名称必填", 422)
+        if stream_url:
+            try:
+                stream_url = normalize_stream_url(stream_url)
+            except ValueError as exc:
+                return fail(42201, str(exc), 422)
+            dup = query_one("SELECT camera_id, name FROM camera WHERE stream_url=?", (stream_url,))
+            if dup:
+                return fail(40901, f"该地址已被“{dup['name']}”使用", 409)
+        farm_id = int(body.get("farm_id") or 1)
+        camera_id = execute(
+            "INSERT INTO camera (farm_id, name, ip, stream_url, resolution, status) VALUES (?,?,?,?,?,?)",
+            (farm_id, name, urlparse(stream_url).hostname or "", stream_url,
+             body.get("resolution") or ("QVGA 320×240" if stream_url else "未接入"), 0 if stream_url else 2))
+        audit("CAMERA_CREATE", "camera", str(camera_id))
+        return ok({"camera_id": camera_id})
+
+    @app.put("/api/cameras/<int:camera_id>")
+    @require_permission("device:edit")
+    def api_update_camera(camera_id):
+        camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
+        if not camera:
+            return fail(40401, "摄像头不存在", 404)
+        body = request.get_json(silent=True) or {}
+        name = (body.get("name") or camera["name"]).strip()
+        raw_url = (body.get("stream_url") if "stream_url" in body else camera["stream_url"]) or ""
+        raw_url = str(raw_url).strip()
+        if not name:
+            return fail(42201, "摄像头名称必填", 422)
+        if raw_url:
+            try:
+                stream_url = normalize_stream_url(raw_url)
+            except ValueError as exc:
+                return fail(42201, str(exc), 422)
+            dup = query_one("SELECT camera_id, name FROM camera WHERE stream_url=? AND camera_id<>?",
+                            (stream_url, camera_id))
+            if dup:
+                return fail(40901, f"该地址已被“{dup['name']}”使用", 409)
+        else:
+            stream_url = ""
+        status = 2 if not stream_url else (0 if stream_url != camera["stream_url"] else camera["status"])
+        execute("UPDATE camera SET name=?, stream_url=?, ip=?, resolution=?, status=? WHERE camera_id=?",
+                (name, stream_url, urlparse(stream_url).hostname or "",
+                 body.get("resolution") or camera["resolution"], status, camera_id))
+        audit("CAMERA_UPDATE", "camera", str(camera_id))
+        return ok({"camera_id": camera_id})
+
+    @app.delete("/api/cameras/<int:camera_id>")
+    @require_permission("device:edit")
+    def api_delete_camera(camera_id):
+        camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
+        if not camera:
+            return fail(40401, "摄像头不存在", 404)
+        execute("DELETE FROM camera WHERE camera_id=?", (camera_id,))
+        audit("CAMERA_DELETE", "camera", str(camera_id))
+        return ok({"camera_id": camera_id})
+
+    # ---------------- 设备与采集
+    @app.get("/api/devices")
+    @login_required
+    def api_devices():
+        mark_stale_devices_offline()
+        farm_id = request.args.get("farm_id", 1, type=int)
+        rows = query("SELECT n.*, g.gateway_sn, g.status AS gateway_status FROM sensor_node n "
+                     "JOIN gateway g ON g.gateway_id=n.gateway_id "
+                     "WHERE n.farm_id=? ORDER BY n.node_id", (farm_id,))
+        return ok([dict(r) for r in rows])
+
+    @app.get("/api/gateways")
+    @login_required
+    def api_gateways():
+        mark_stale_devices_offline()
+        farm_id = request.args.get("farm_id", 1, type=int)
+        rows = query("SELECT * FROM gateway WHERE farm_id=? ORDER BY gateway_id", (farm_id,))
+        return ok([dict(r) for r in rows])
+
+    @app.post("/api/devices")
+    @require_permission("device:edit")
+    def api_create_device():
+        body = request.get_json(silent=True) or {}
+        sn = (body.get("node_sn") or "").strip()
+        node_type = (body.get("node_type") or "").strip()
+        if not sn or not node_type:
+            return fail(42201, "节点编号和类型必填", 422)
+        gateway = query_one("SELECT * FROM gateway WHERE gateway_id=?", (int(body.get("gateway_id") or 1),))
+        if not gateway:
+            return fail(40401, "网关不存在", 404)
+        if query_one("SELECT 1 FROM sensor_node WHERE node_sn=?", (sn,)):
+            return fail(40901, "节点编号已存在", 409)
+        node_id = execute(
+            "INSERT INTO sensor_node (node_sn, node_type, mac, location, status, battery, rssi, "
+            "last_heartbeat, gateway_id, farm_id) VALUES (?,?,?,?,0,?,?,?,?,?)",
+            (sn, node_type, body.get("mac") or None, body.get("location") or "",
+             body.get("battery"), body.get("rssi"), None, gateway["gateway_id"], gateway["farm_id"]))
+        audit("DEVICE_CREATE", "sensor_node", str(node_id))
+        return ok({"node_id": node_id, "node_sn": sn})
+
+    @app.put("/api/devices/<int:node_id>")
+    @require_permission("device:edit")
+    def api_update_device(node_id):
+        node = query_one("SELECT * FROM sensor_node WHERE node_id=?", (node_id,))
+        if not node:
+            return fail(40401, "节点不存在", 404)
+        body = request.get_json(silent=True) or {}
+        execute("UPDATE sensor_node SET location=?, battery=?, rssi=?, status=?, updated_at=? WHERE node_id=?",
+                (body.get("location", node["location"]), body.get("battery", node["battery"]),
+                 body.get("rssi", node["rssi"]), int(body.get("status", node["status"])),
+                 now_iso(), node_id))
+        audit("DEVICE_UPDATE", "sensor_node", str(node_id))
+        return ok({"node_id": node_id})
+
+    @app.delete("/api/devices/<int:node_id>")
+    @require_permission("device:edit")
+    def api_delete_device(node_id):
+        node = query_one("SELECT * FROM sensor_node WHERE node_id=?", (node_id,))
+        if not node:
+            return fail(40401, "节点不存在", 404)
+        execute("DELETE FROM sensor_node WHERE node_id=?", (node_id,))
+        audit("DEVICE_DELETE", "sensor_node", str(node_id))
+        return ok({"node_id": node_id})
+
+    @app.get("/api/sensors")
+    @login_required
+    def api_sensors():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        rows = query("SELECT s.*, n.node_sn, n.location FROM sensor s "
+                     "JOIN sensor_node n ON n.node_id=s.node_id WHERE n.farm_id=? ORDER BY s.sensor_id",
+                     (farm_id,))
+        return ok([dict(r) for r in rows])
+
+    @app.put("/api/sensors/<int:sensor_id>")
+    @require_permission("device:edit")
+    def api_update_sensor(sensor_id):
+        sensor = query_one("SELECT * FROM sensor WHERE sensor_id=?", (sensor_id,))
+        if not sensor:
+            return fail(40401, "传感器不存在", 404)
+        body = request.get_json(silent=True) or {}
+        period = int(body.get("period_min", sensor["period_min"]))
+        if not 1 <= period <= 60:
+            return fail(42201, "采集周期必须在 1～60 分钟", 422)
+        execute("UPDATE sensor SET period_min=?, calibration_offset=?, status=? WHERE sensor_id=?",
+                (period, float(body.get("calibration_offset", sensor["calibration_offset"])),
+                 int(body.get("status", sensor["status"])), sensor_id))
+        audit("SENSOR_UPDATE", "sensor", str(sensor_id))
+        return ok({"sensor_id": sensor_id})
+
+    @app.get("/api/devices/<sn>/commands")
+    def api_device_commands(sn):
+        node = query_one("SELECT * FROM sensor_node WHERE node_sn=?", (sn,))
+        if not node:
+            return fail(40401, "节点未注册", 404)
+        tasks = query(
+            "SELECT task_id, action, duration_sec, status, created_at FROM irrigation_task "
+            "WHERE gateway_id=? AND status=0 ORDER BY task_id LIMIT 5", (node["gateway_id"],))
+        return ok({"node_sn": sn, "server_time": now_iso(),
+                   "commands": [dict(r) for r in tasks]})
+
+    @app.post("/api/devices/<sn>/commands/<int:task_id>/ack")
+    def api_device_ack_command(sn, task_id):
+        node = query_one("SELECT * FROM sensor_node WHERE node_sn=?", (sn,))
+        if not node:
+            return fail(40401, "节点未注册", 404)
+        task = query_one("SELECT * FROM irrigation_task WHERE task_id=? AND gateway_id=?",
+                         (task_id, node["gateway_id"]))
+        if not task:
+            return fail(40401, "指令不存在", 404)
+        body = request.get_json(silent=True) or {}
+        state = body.get("status")
+        ts = now_iso()
+        result = (body.get("result") or "")[:200]
+        if state == "running":
+            execute("UPDATE irrigation_task SET status=2, started_at=?, result=? WHERE task_id=?",
+                    (ts, result, task_id))
+        elif state == "done":
+            execute("UPDATE irrigation_task SET status=1, finished_at=?, result=? WHERE task_id=?",
+                    (ts, result or "设备执行完成", task_id))
+        elif state == "failed":
+            execute("UPDATE irrigation_task SET status=3, finished_at=?, result=? WHERE task_id=?",
+                    (ts, result or "设备执行失败", task_id))
+        else:
+            return fail(42201, "status 只能为 running / done / failed", 422)
+        execute("INSERT INTO audit_log (user_id, action, object_type, object_id, ip, result, detail) "
+                "VALUES (NULL,?,?,?,?,1,?)",
+                ("DEVICE_COMMAND_ACK", "irrigation_task", str(task_id), request.remote_addr or "", state))
+        return ok({"task_id": task_id, "state": state})
+
+    @app.post("/api/devices/heartbeat")
+    def api_heartbeat():
+        body = request.get_json(silent=True) or {}
+        sn = body.get("node_sn") or body.get("sn")
+        node = query_one("SELECT * FROM sensor_node WHERE node_sn=?", (sn,))
+        if not node:
+            return fail(40401, "节点未注册", 404)
+        ts = now_iso()
+        execute("UPDATE sensor_node SET status=1, battery=?, rssi=?, last_heartbeat=? WHERE node_id=?",
+                (int(body.get("battery", node["battery"] or 0)), int(body.get("rssi", node["rssi"] or 0)),
+                 ts, node["node_id"]))
+        execute("UPDATE gateway SET status=1, last_heartbeat=? WHERE gateway_id=?",
+                (ts, node["gateway_id"]))
+        return ok({"node_sn": sn, "server_time": ts})
+
+    @app.post("/api/telemetry/batch")
+    def api_telemetry():
+        body = request.get_json(silent=True) or {}
+        node_sn = body.get("node_sn")
+        node = query_one("SELECT * FROM sensor_node WHERE node_sn=?", (node_sn,))
+        if not node:
+            return fail(40401, "节点未注册", 404)
+        inserted = 0
+        skipped = 0
+        for item in body.get("measurements", []):
+            sensor = query_one("SELECT * FROM sensor WHERE sensor_code=?", (item.get("sensor_code"),))
+            if not sensor:
+                skipped += 1
+                continue
+            try:
+                value = float(item.get("value", 0))
+            except (TypeError, ValueError):
+                skipped += 1
+                continue
+            quality = int(item.get("quality", 0))
+            if quality != 2 and sensor["range_min"] is not None and sensor["range_max"] is not None:
+                if not (sensor["range_min"] <= value <= sensor["range_max"]):
+                    quality = 2  # 超量程标记为可疑，不计入统计
+            ts = item.get("ts") or now_iso()
+            uid = f"{node_sn}:{sensor['sensor_code']}:{ts}"
+            cur = get_db().execute(
+                "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+                "SELECT ?,?,?,?,?,?,?,? WHERE NOT EXISTS (SELECT 1 FROM reading WHERE reading_uid=?)",
+                (uid, sensor["sensor_id"], node["node_id"], node["farm_id"], ts,
+                 value, sensor["unit"], quality, uid))
+            inserted += 1 if cur.rowcount else 0
+            skipped += 0 if cur.rowcount else 1
+            if cur.rowcount and quality != 2:
+                evaluate_threshold(node["farm_id"], sensor, node["node_id"], value, ts)
+        execute("UPDATE sensor_node SET status=1, battery=COALESCE(?, battery), rssi=COALESCE(?, rssi), "
+                "last_heartbeat=? WHERE node_id=?",
+                (body.get("battery"), body.get("rssi"), now_iso(), node["node_id"]))
+        execute("UPDATE gateway SET status=1, last_heartbeat=? WHERE gateway_id=?",
+                (now_iso(), node["gateway_id"]))
+        get_db().commit()
+        return ok({"inserted": inserted, "skipped": skipped, "seq": body.get("seq")})
+
+    @app.post("/api/simulate")
+    @login_required
+    def api_simulate():
+        farm_id = int((request.get_json(silent=True) or {}).get("farm_id", 1))
+        rows = query("SELECT s.*, n.farm_id AS node_farm_id FROM sensor s "
+                     "JOIN sensor_node n ON n.node_id=s.node_id WHERE n.farm_id=?", (farm_id,))
+        ranges = {"soil_temperature": (21, 30), "soil_moisture": (25, 65), "soil_ph": (6.0, 7.2),
+                  "air_temperature": (18, 24), "air_humidity": (45, 70), "light": (25000, 50000),
+                  "wind_speed": (3, 6), "wind_direction": (100, 200), "soil_ec": (80, 130),
+                  "soil_n": (20, 32), "soil_p": (120, 170), "soil_k": (1.2, 2.4),
+                  "rainfall": (5, 30)}
+        ts = now_iso()
+        count = 0
+        for r in rows:
+            last = query_one("SELECT value FROM reading WHERE sensor_id=? ORDER BY ts DESC LIMIT 1",
+                             (r["sensor_id"],))
+            if last:
+                delta = max(abs(last["value"]) * 0.006, 0.02)
+                val = round(last["value"] + random.uniform(-delta, delta), 2)
+            else:
+                lo, hi = ranges.get(r["measure_type"], (0, 100))
+                val = round(random.uniform(lo, hi), 2)
+            uid = f"{r['node_id']}:{r['sensor_code']}:{ts}"
+            cur = get_db().execute(
+                "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+                "SELECT ?,?,?,?,?,?,?,0 WHERE NOT EXISTS (SELECT 1 FROM reading WHERE reading_uid=?)",
+                (uid, r["sensor_id"], r["node_id"], farm_id, ts, val, r["unit"], uid))
+            if cur.rowcount:
+                count += 1
+                evaluate_threshold(farm_id, r, r["node_id"], val, ts)
+        execute("UPDATE sensor_node SET status=1, last_heartbeat=? WHERE node_sn='N-01'", (ts,))
+        execute("UPDATE gateway SET status=1, last_heartbeat=? WHERE gateway_sn='GW-001'", (ts,))
+        get_db().commit()
+        return ok({"inserted": count, "ts": ts})
+
+    # ---------------- 控制
+    @app.post("/api/control/irrigation")
+    @require_permission("irrigation:control")
+    def api_irrigation():
+        body = request.get_json(silent=True) or {}
+        nonce = (body.get("nonce") or "").strip()
+        action = body.get("action", "start")
+        if not nonce:
+            return fail(42201, "缺少 nonce，无法防止重复指令", 422)
+        if action not in ("start", "stop"):
+            return fail(42201, "action 只能为 start 或 stop", 422)
+        gateway = query_one("SELECT * FROM gateway WHERE gateway_id=?", (int(body.get("gateway_id", 1)),))
+        if not gateway:
+            return fail(40401, "网关不存在", 404)
+        if gateway["status"] != 1 or (gateway["last_heartbeat"] and
+                                      parse_dt(gateway["last_heartbeat"]) < datetime.now() - timedelta(seconds=90)):
+            return fail(50301, "网关离线，无法下发指令", 503)
+        if query_one("SELECT 1 FROM irrigation_task WHERE nonce=?", (nonce,)):
+            return fail(40901, "重复指令（nonce 已使用）", 409)
+        task_id = execute(
+            "INSERT INTO irrigation_task (farm_id, gateway_id, action, duration_sec, operator_id, status, nonce, started_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (int(body.get("farm_id", 1)), gateway["gateway_id"], action, int(body.get("duration", 300)),
+             session["user_id"], 0, nonce, None))
+        audit("IRRIGATION_CONTROL", "gateway", str(gateway["gateway_id"]), detail=f"{action} {nonce}")
+        return ok({"task_id": task_id, "status": "待设备执行"})
+
+    @app.get("/api/irrigation/tasks")
+    @login_required
+    def api_irrigation_tasks():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        rows = query(
+            "SELECT t.*, u.name AS operator_name, g.gateway_sn FROM irrigation_task t "
+            "LEFT JOIN sys_user u ON u.user_id=t.operator_id "
+            "JOIN gateway g ON g.gateway_id=t.gateway_id "
+            "WHERE t.farm_id=? ORDER BY t.task_id DESC LIMIT 50", (farm_id,))
+        return ok([dict(r) for r in rows])
+
+    @app.post("/api/irrigation/tasks/<int:task_id>/cancel")
+    @require_permission("irrigation:control")
+    def api_cancel_irrigation(task_id):
+        task = query_one("SELECT * FROM irrigation_task WHERE task_id=?", (task_id,))
+        if not task:
+            return fail(40401, "灌溉任务不存在", 404)
+        if task["status"] not in (0, 2):
+            return fail(40901, "当前任务状态不可取消", 409)
+        execute("UPDATE irrigation_task SET status=4, finished_at=?, result='人工取消' WHERE task_id=?",
+                (now_iso(), task_id))
+        audit("IRRIGATION_CANCEL", "irrigation_task", str(task_id))
+        return ok({"task_id": task_id, "status": 4})
+
+    # ---------------- 阈值规则
+    @app.get("/api/thresholds")
+    @login_required
+    def api_thresholds():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        rows = query("SELECT * FROM threshold_rule WHERE farm_id=? ORDER BY rule_id", (farm_id,))
+        data = []
+        for r in rows:
+            item = dict(r)
+            item["name"] = SCREEN_METRICS.get(r["metric"], (r["metric"], ""))[0]
+            item["unit"] = SCREEN_METRICS.get(r["metric"], ("", ""))[1]
+            data.append(item)
+        return ok(data)
+
+    @app.put("/api/thresholds/<int:rule_id>")
+    @require_permission("farm:edit")
+    def api_update_threshold(rule_id):
+        rule = query_one("SELECT * FROM threshold_rule WHERE rule_id=?", (rule_id,))
+        if not rule:
+            return fail(40401, "阈值规则不存在", 404)
+        body = request.get_json(silent=True) or {}
+        try:
+            min_value = body.get("min_value", rule["min_value"])
+            max_value = body.get("max_value", rule["max_value"])
+            min_value = None if min_value in (None, "") else float(min_value)
+            max_value = None if max_value in (None, "") else float(max_value)
+            consecutive = int(body.get("consecutive", rule["consecutive"]))
+            notify_level = int(body.get("notify_level", rule["notify_level"]))
+        except (TypeError, ValueError):
+            return fail(42201, "阈值参数格式不正确", 422)
+        if min_value is not None and max_value is not None and min_value >= max_value:
+            return fail(42201, "下限必须小于上限", 422)
+        if not 1 <= consecutive <= 10 or notify_level not in (1, 2, 3):
+            return fail(42201, "连续次数或告警等级不合法", 422)
+        execute("UPDATE threshold_rule SET min_value=?, max_value=?, consecutive=?, notify_level=?, enabled=? "
+                "WHERE rule_id=?",
+                (min_value, max_value, consecutive, notify_level,
+                 int(body.get("enabled", rule["enabled"])), rule_id))
+        audit("THRESHOLD_UPDATE", "threshold_rule", str(rule_id))
+        return ok({"rule_id": rule_id})
+
+    # ---------------- 告警
+    @app.get("/api/alarms")
+    @login_required
+    def api_alarms():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        status = request.args.get("status")
+        sql = ("SELECT a.*, n.node_sn FROM alarm a LEFT JOIN sensor_node n ON n.node_id=a.node_id "
+               "WHERE a.farm_id=?")
+        args = [farm_id]
+        if status is not None:
+            sql += " AND a.status=?"
+            args.append(int(status))
+        sql += " ORDER BY a.created_at DESC LIMIT 50"
+        return ok([dict(r) for r in query(sql, args)])
+
+    @app.post("/api/alarms/<int:alarm_id>/ack")
+    @login_required
+    def api_ack_alarm(alarm_id):
+        alarm = query_one("SELECT * FROM alarm WHERE alarm_id=?", (alarm_id,))
+        if not alarm:
+            return fail(40401, "告警不存在", 404)
+        execute("UPDATE alarm SET status=1, acknowledged_by=?, acknowledged_at=? WHERE alarm_id=?",
+                (session["user_id"], now_iso(), alarm_id))
+        audit("ALARM_ACK", "alarm", str(alarm_id))
+        return ok({"alarm_id": alarm_id, "status": 1})
+
+    # ---------------- 病虫害识别
+    @app.post("/api/pest/analyze")
+    @require_permission("pest:analyze")
+    def api_pest():
+        file = request.files.get("image")
+        camera_id = request.form.get("camera_id", type=int)
+        farm_id = request.form.get("farm_id", 1, type=int)
+        if file and file.filename:
+            ext = Path(secure_filename(file.filename)).suffix.lower()
+            if ext not in (".jpg", ".jpeg", ".png"):
+                return fail(42201, "仅支持 JPG/PNG 图片", 422)
+            data = file.read()
+            name = file.filename.lower()
+            filename = f"{uuid.uuid4().hex}{ext}"
+        elif camera_id:
+            camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
+            if not camera:
+                return fail(40401, "摄像头不存在", 404)
+            try:
+                data, ctype = fetch_camera_image(camera)
+            except Exception as exc:
+                return fail(50301, f"摄像头抓拍失败：{exc}", 503)
+            ext = ".png" if "png" in ctype else ".jpg"
+            name = f"camera_{camera_id}{ext}".lower()
+            filename = f"pest_{camera_id}_{datetime.now():%Y%m%d%H%M%S}{ext}"
+        else:
+            return fail(42201, "请上传 JPG/PNG 图片，或选择摄像头抓拍", 422)
+        if not data or len(data) > 10 * 1024 * 1024:
+            return fail(42201, "图片为空或超过 10MB", 422)
+        (Path(app.config["UPLOAD_DIR"]) / filename).write_bytes(data)
+        if "early" in name or "blight" in name:
+            pest_type, severity, confidence = "早疫病", 3, 0.91
+        elif "leaf" in name or "spot" in name:
+            pest_type, severity, confidence = "叶斑病", 2, 0.72
+        else:
+            pest_type, severity, confidence = "健康", 1, 0.55
+        report_id = execute(
+            "INSERT INTO pest_report (farm_id, camera_id, image_path, pest_type, severity, confidence, "
+            "suggestion, status, model_version) VALUES (?,?,?,?,?,?,?,?,?)",
+            (farm_id, camera_id, filename, pest_type, severity, confidence,
+             "建议清除病叶并隔离观察", 0, "v1.0-demo"))
+        if confidence >= 0.80:
+            execute("INSERT INTO alarm (farm_id, node_id, alarm_type, level, threshold_value, current_value, status, message) "
+                    "VALUES (?,?,?,?,?,?,?,?)",
+                    (farm_id, None, "PEST_HIGH", 3, 0.8, confidence, 0,
+                     f"识别到{pest_type}，置信度 {confidence}，报告 #{report_id}"))
+        audit("PEST_ANALYZE", "pest_report", str(report_id))
+        return ok({"report_id": report_id, "pest_type": pest_type, "severity": severity,
+                   "confidence": confidence, "status": 0,
+                   "image_url": f"/uploads/{filename}", "camera_id": camera_id})
+
+    @app.get("/api/pest/reports")
+    @login_required
+    def api_pest_reports():
+        farm_id = request.args.get("farm_id", 1, type=int)
+        rows = query("SELECT p.*, c.name AS camera_name FROM pest_report p "
+                     "LEFT JOIN camera c ON c.camera_id=p.camera_id "
+                     "WHERE p.farm_id=? ORDER BY p.report_id DESC LIMIT 100", (farm_id,))
+        return ok([{**dict(r), "image_url": f"/uploads/{r['image_path']}"} for r in rows])
+
+    # ---------------- 审计
+    @app.get("/api/audit-logs")
+    @require_permission("audit:view")
+    def api_audit():
+        rows = query("SELECT a.*, u.username FROM audit_log a LEFT JOIN sys_user u ON u.user_id=a.user_id "
+                     "ORDER BY a.log_id DESC LIMIT 100")
+        return ok([dict(r) for r in rows])
+
+
+if __name__ == "__main__":
+    app = create_app()
+    # 默认 5001，避免与本机其他课程项目（常占用 5000）冲突；
+    # 可用环境变量 PORT 或命令行参数覆盖，例如 python app.py 5002
+    port = int(os.environ.get("PORT") or (sys.argv[1] if len(sys.argv) > 1 else 5001))
+    print("=" * 56)
+    print(f" 微农云智原型已启动：http://127.0.0.1:{port}")
+    print(f" 环境监测大屏：http://127.0.0.1:{port}/screen")
+    print("=" * 56)
+    app.run(host="0.0.0.0", port=port, debug=False, threaded=True)

@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Computer微农园 · 模拟控制台</title>
+<style>
+  :root{
+    --bg:#f4f5f3; --card:#ffffff; --line:#dde2dc; --text:#1d2a24; --muted:#6b7a72;
+    --green:#1f7a4d; --green-soft:#e8f3ec; --amber:#a86400; --amber-soft:#fdf3e2;
+    --red:#b3261e; --red-soft:#fbeaea; --blue:#235ea8; --blue-soft:#eaf1fb;
+    --mono:"Consolas","SF Mono","Courier New",monospace;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+  .wrap{max-width:1180px;margin:0 auto;padding:18px 20px 40px}
+  header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;margin-bottom:14px}
+  .title h1{margin:0;font-size:18px;font-weight:600}
+  .title p{margin:2px 0 0;color:var(--muted);font-size:12px}
+  .statusbar{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;background:var(--card);
+    border:1px solid var(--line);border-radius:8px;padding:10px 14px;margin-bottom:14px;font-size:13px}
+  .statusbar b{font-weight:600}
+  .pill{display:inline-flex;align-items:center;gap:6px;padding:2px 9px;border-radius:999px;font-size:12px;background:#eef0ee;color:var(--muted)}
+  .pill::before{content:"";width:7px;height:7px;border-radius:50%;background:#9aa7a0}
+  .pill.ok{background:var(--green-soft);color:var(--green)} .pill.ok::before{background:var(--green)}
+  .pill.bad{background:var(--red-soft);color:var(--red)} .pill.bad::before{background:var(--red)}
+  .spacer{flex:1}
+  button{font:inherit;cursor:pointer;border:1px solid var(--line);background:var(--card);color:var(--text);
+    padding:6px 12px;border-radius:6px;transition:.15s}
+  button:hover{border-color:#b8c4bb;background:#fafbfa}
+  button.primary{background:var(--green);border-color:var(--green);color:#fff}
+  button.primary:hover{background:#196540}
+  button.danger{color:var(--red);border-color:#e6c3c0}
+  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:14px}
+  .node-card{background:var(--card);border:1px solid var(--line);border-radius:10px;overflow:hidden}
+  .node-head{display:flex;justify-content:space-between;align-items:center;padding:10px 14px;border-bottom:1px solid var(--line);background:#fafbfa}
+  .node-head h2{margin:0;font-size:14px;font-weight:600}
+  .node-head span{color:var(--muted);font-size:12px;font-family:var(--mono)}
+  .sensor-row{display:grid;grid-template-columns:1fr auto auto;gap:10px;align-items:center;padding:10px 14px;border-bottom:1px solid #eef1ee;cursor:pointer}
+  .sensor-row:last-child{border-bottom:none}
+  .sensor-row:hover{background:#f7faf8}
+  .sname{font-size:13px}
+  .sname small{display:block;color:var(--muted);font-size:11px;font-family:var(--mono);margin-top:1px}
+  .sval{font-family:var(--mono);font-size:16px;font-weight:600;white-space:nowrap}
+  .sval i{font-style:normal;font-size:11px;color:var(--muted);font-weight:400;margin-left:3px}
+  .sval.out{color:var(--amber)}
+  .badge{font-size:11px;padding:1px 7px;border-radius:4px;white-space:nowrap}
+  .badge.auto{background:#eef0ee;color:var(--muted)}
+  .badge.fixed{background:var(--blue-soft);color:var(--blue)}
+  .badge.formula{background:var(--amber-soft);color:var(--amber)}
+  .badge.script{background:var(--green-soft);color:var(--green)}
+  .badge.error{background:var(--red-soft);color:var(--red)}
+  .sval small.live{display:block;font-weight:400;font-size:10.5px;color:var(--muted);text-align:right;margin-top:1px}
+  .sec-title{margin:20px 0 10px;font-size:14px;font-weight:600;display:flex;align-items:baseline;gap:8px}
+  .sec-title .hint{font-weight:400}
+  .hw-body{padding:12px 14px;display:flex;flex-direction:column;gap:10px}
+  .hw-line{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:13px}
+  .hw-line .k{color:var(--muted);font-size:12px}
+  .actuator-actions{display:flex;gap:8px;flex-wrap:wrap}
+  .actuator-actions button.active{background:var(--green-soft);border-color:#8fc7a6;color:var(--green);font-weight:600}
+  .camera-status{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+  .camera-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
+  .camera-actions a{font-size:12px;color:var(--blue);text-decoration:none}
+  .camera-actions a:hover{text-decoration:underline}
+  .camera-preview{margin-top:6px;border-radius:6px;overflow:hidden;border:1px solid var(--line);background:#111;display:none}
+  .camera-preview.show{display:block}
+  .camera-preview img{display:block;width:100%;max-height:220px;object-fit:contain;background:#000}
+  .dropzone{border:1.5px dashed #b6c4ba;border-radius:10px;padding:20px 16px;text-align:center;background:#fafbfa;cursor:pointer;transition:.18s}
+  .dropzone:hover,.dropzone.drag{border-color:var(--green);background:var(--green-soft)}
+  .dropzone.uploading{pointer-events:none;opacity:.75}
+  .dz-icon{font-size:20px;color:var(--green);line-height:1.2}
+  .dz-title{font-size:13px;margin-top:4px}
+  .dz-title .link{color:var(--green);text-decoration:underline}
+  .dz-progress{height:6px;background:#e7ece8;border-radius:999px;overflow:hidden;margin:12px auto 0;max-width:520px;display:none}
+  .dz-progress.show{display:block}
+  .dz-progress i{display:block;height:100%;width:0;background:var(--green);transition:width .15s}
+  .video-meta-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+  .timeline{margin-top:4px}
+  .timeline-bar{height:8px;background:#e7ece8;border-radius:999px;overflow:hidden}
+  .timeline-bar i{display:block;height:100%;width:0;background:linear-gradient(90deg,#2f9b6a,#67c99a);transition:width .3s linear}
+  .timeline-meta{display:flex;justify-content:space-between;gap:10px;margin-top:5px;font-size:12px;color:var(--muted);font-family:var(--mono)}
+  .video-preview{border:1px solid var(--line);border-radius:6px;overflow:hidden;background:#111;max-width:640px}
+  .video-preview img{display:block;width:100%;max-height:260px;object-fit:contain;background:#000}
+  .script-banner{display:none;align-items:center;gap:10px;background:var(--green-soft);border:1px solid #c6e2d1;color:#175c3a;
+    border-radius:8px;padding:8px 12px;margin-bottom:14px;font-size:13px}
+  .script-banner.show{display:flex}
+  .script-banner .spacer{flex:1}
+  .hint{color:var(--muted);font-size:12px}
+  .modal-mask{position:fixed;inset:0;background:rgba(20,30,25,.42);display:none;align-items:center;justify-content:center;padding:16px;z-index:20}
+  .modal-mask.show{display:flex}
+  .modal{background:var(--card);border-radius:10px;width:min(560px,100%);max-height:90vh;overflow:auto;border:1px solid var(--line);box-shadow:0 12px 40px rgba(0,0,0,.16)}
+  .modal.wide{width:min(720px,100%)}
+  .modal-head{display:flex;justify-content:space-between;align-items:center;padding:12px 16px;border-bottom:1px solid var(--line)}
+  .modal-head h3{margin:0;font-size:15px}
+  .modal-head button{border:none;background:none;font-size:18px;color:var(--muted);padding:2px 6px}
+  .modal-body{padding:14px 16px}
+  .modal-foot{display:flex;justify-content:flex-end;gap:8px;padding:12px 16px;border-top:1px solid var(--line)}
+  .field{margin-bottom:12px}
+  .field label{display:block;font-size:12px;color:var(--muted);margin-bottom:5px}
+  .field input[type=text],.field input[type=number],.field textarea{width:100%;font:inherit;padding:8px 10px;border:1px solid var(--line);border-radius:6px;background:#fff;color:var(--text)}
+  .field textarea{font-family:var(--mono);font-size:12.5px;min-height:240px;resize:vertical;line-height:1.55}
+  .radio-row{display:flex;gap:8px;flex-wrap:wrap}
+  .radio-row label{display:flex;align-items:center;gap:6px;border:1px solid var(--line);padding:6px 10px;border-radius:6px;cursor:pointer;font-size:13px;margin:0;color:var(--text)}
+  .radio-row input{margin:0}
+  .msg{font-size:12px;margin-top:8px;min-height:16px}
+  .msg.err{color:var(--red)} .msg.ok{color:var(--green)}
+  .toast{position:fixed;left:50%;bottom:24px;transform:translateX(-50%);background:#1d2a24;color:#fff;padding:8px 16px;
+    border-radius:6px;font-size:13px;opacity:0;pointer-events:none;transition:.25s;z-index:30}
+  .toast.show{opacity:1}
+  code{background:#eef1ee;padding:1px 5px;border-radius:4px;font-family:var(--mono);font-size:12px}
+  @media (max-width:640px){.wrap{padding:12px}.statusbar{font-size:12px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="title">
+      <h1>Computer微农园 · 模拟控制台</h1>
+      <p>与 ESP32 固件同一套 HTTP 协议上报到云端；点击传感器可编辑变化函数，执行器可手动开关，拖拽视频即可作为本地摄像头按时间轴上传</p>
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap">
+      <button id="btnReport" class="primary">立即上报</button>
+      <button id="btnScript">默认变化函数</button>
+      <button id="btnReset" class="danger">全部恢复自动</button>
+    </div>
+  </header>
+
+  <div class="statusbar">
+    <span>目标服务器：<b id="srv">--</b></span>
+    <span>状态：<span id="connPill" class="pill">等待首次上报</span></span>
+    <span>最近上报：<b id="lastTs">--</b></span>
+    <span>报文序号：<b id="seq">--</b></span>
+    <span>模拟时长：<b id="elapsed">--</b></span>
+    <span class="spacer"></span>
+    <span class="hint">上报周期 <b id="interval">--</b> 秒 · 页面每秒刷新</span>
+  </div>
+
+  <div id="scriptBanner" class="script-banner">
+    <span>默认变化函数已生效：<code>def value(t, code)</code> 对未单独设置变化函数的传感器生效</span>
+    <span class="spacer"></span>
+    <button id="btnScriptEdit">查看 / 修改</button>
+  </div>
+
+  <h2 class="sec-title">本地视频源（Computer 组摄像头） <span class="hint">拖拽上传视频后自动解码为 JPEG 数据包，按视频时间轴通过 8200 端口提供给平台拉流</span></h2>
+  <section class="node-card" id="videoCard">
+    <div class="hw-body">
+      <div id="dropzone" class="dropzone">
+        <input type="file" id="videoFile" accept="video/*,.mp4,.avi,.mov,.mkv,.webm,.m4v,.flv" hidden>
+        <div class="dz-icon">⇧</div>
+        <div class="dz-title">拖拽视频文件到此处，或 <span class="link">点击选择文件</span></div>
+        <div class="hint">支持 mp4 / avi / mov / mkv / webm / m4v / flv；上传后自动解码成时间轴数据包并循环播放上传</div>
+        <div class="dz-progress" id="uploadProgress"><i id="uploadProgressBar"></i></div>
+      </div>
+      <div class="video-meta-row">
+        <span class="pill" id="videoPill">未上传</span>
+        <b id="videoName">--</b>
+        <span class="hint" id="videoMeta"></span>
+      </div>
+      <div class="timeline">
+        <div class="timeline-bar"><i id="timelineBar"></i></div>
+        <div class="timeline-meta"><span id="timelinePos">--</span><span id="timelineInfo"></span></div>
+      </div>
+      <div class="video-preview" id="videoPreviewBox" style="display:none">
+        <img id="videoPreview" alt="本地视频预览">
+      </div>
+      <div class="msg" id="videoMsg"></div>
+    </div>
+  </section>
+
+  <h2 class="sec-title">传感器</h2>
+  <div id="grid" class="grid"></div>
+
+  <h2 class="sec-title">执行器 <span class="hint">自动 = 跟随平台“灌溉控制”下发的指令；手动开/关 = 本面板强制继电器状态</span></h2>
+  <div id="actuatorGrid" class="grid"></div>
+
+  <h2 class="sec-title">摄像头 <span class="hint">列表与在线状态每 10 秒从平台 /api/cameras 同步</span></h2>
+  <div id="cameraGrid" class="grid"></div>
+
+  <div id="errLine" class="hint" style="margin-top:12px"></div>
+</div>
+
+<!-- 传感器编辑弹窗 -->
+<div class="modal-mask" id="sensorMask">
+  <div class="modal">
+    <div class="modal-head"><h3 id="smTitle">编辑传感器</h3><button type="button" data-close="sensorMask">×</button></div>
+    <div class="modal-body">
+      <div class="field">
+        <label>当前已上报值 / 实时计算值 / 量程</label>
+        <div><b id="smNow" style="font-family:var(--mono);font-size:16px">--</b>
+          <span class="hint" id="smRange"></span></div>
+      </div>
+      <div class="field">
+        <label>数值来源</label>
+        <div class="radio-row">
+          <label><input type="radio" name="smMode" value="auto"> 自动模型（默认自然波动）</label>
+          <label><input type="radio" name="smMode" value="fixed"> 固定值</label>
+          <label><input type="radio" name="smMode" value="formula"> 函数表达式</label>
+        </div>
+      </div>
+      <div class="field" id="smFixedBox">
+        <label>固定值</label>
+        <input type="number" step="any" id="smFixed" placeholder="例如 25.5">
+      </div>
+      <div class="field" id="smFormulaBox">
+        <label>函数表达式（变量 <code>t</code> 为模拟开始后的秒数）</label>
+        <input type="text" id="smExpr" placeholder="例如 22 + 5 * sin(t / 120)">
+        <div class="hint" style="margin-top:6px">
+          可用：<code>sin cos tan sqrt abs min max round pow floor ceil pi e random() uniform(a,b)</code>；
+          示例：<code>23 + 4*sin(t/60)</code>、<code>60 + 10*cos(t/180)</code>、<code>uniform(20, 30)</code>
+        </div>
+      </div>
+      <div class="hint">超出数据库量程的数值仍会发送，但云端会按规则标记为可疑数据（quality=2）。</div>
+      <div class="msg" id="smMsg"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" data-close="sensorMask">取消</button>
+      <button type="button" class="primary" id="smSave">保存</button>
+    </div>
+  </div>
+</div>
+
+<!-- 自定义函数脚本弹窗 -->
+<div class="modal-mask" id="scriptMask">
+  <div class="modal wide">
+    <div class="modal-head"><h3>默认变化函数</h3><button type="button" data-close="scriptMask">×</button></div>
+    <div class="modal-body">
+      <div class="field">
+        <label>选择本地 .py / .txt 文件导入，或直接粘贴代码</label>
+        <input type="file" id="scriptFile" accept=".py,.txt,text/plain">
+      </div>
+      <div class="field">
+        <textarea id="scriptSource" spellcheck="false" placeholder="def value(t, code):&#10;    ..."></textarea>
+        <div class="hint" style="margin-top:6px">
+          默认变化函数需定义 <code>def value(t, code)</code>，返回该传感器在 <code>t</code> 秒时的数值；返回 <code>None</code> 表示继续使用内置自动模型。
+          优先级：单个传感器的手动设置 &gt; 默认变化函数 &gt; 内置自动模型。
+        </div>
+      </div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap">
+        <button type="button" id="btnTemplate">填入示例模板</button>
+        <button type="button" id="btnClearScript" class="danger">清除脚本</button>
+      </div>
+      <div class="msg" id="scMsg"></div>
+    </div>
+    <div class="modal-foot">
+      <button type="button" data-close="scriptMask">取消</button>
+      <button type="button" class="primary" id="scSave">保存并应用</button>
+    </div>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+
+<script>
+const $ = (id) => document.getElementById(id);
+let data = null;
+let editingCode = null;
+let toastTimer = null;
+let lastCamerasKey = "";
+const previewOpen = new Set();
+
+const TEMPLATE = `import math
+
+# 默认变化函数：返回传感器在 t 秒（模拟开始后）的数值；返回 None 表示继续用内置自动模型
+# 可用 code：S-01 土壤温度 / S-02 土壤湿度 / S-03 土壤pH / S-04 空气温度 / S-05 空气湿度
+#            S-06 光照 / S-07 风速 / S-08 风向 / S-09 EC / S-10 氮 / S-11 磷 / S-12 钾 / S-13 降雨 / S-14 小时降雨
+def value(t, code):
+    if code == "S-04":
+        return 23 + 4 * math.sin(t / 120)
+    if code == "S-05":
+        return 60 + 8 * math.cos(t / 90)
+    if code == "S-02":
+        return 55 + 15 * math.sin(t / 300)
+    if code == "S-06":
+        return 32000 + 8000 * math.sin(t / 600)
+    return None
+`;
+
+function toast(text) {
+  const el = $("toast");
+  el.textContent = text;
+  el.classList.add("show");
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => el.classList.remove("show"), 2200);
+}
+
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, (c) => ({
+    "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;",
+  }[c]));
+}
+
+function sensorByCode(code) {
+  return (data?.sensors || []).find((s) => s.code === code);
+}
+
+const BADGE = { auto: "自动", fixed: "固定", formula: "公式", script: "脚本" };
+
+function render() {
+  if (!data) return;
+  $("srv").textContent = data.url + " · Farm " + data.farm_id;
+  const pill = $("connPill");
+  if (data.connected === true) { pill.textContent = "上报正常"; pill.className = "pill ok"; }
+  else if (data.connected === false) { pill.textContent = "上报失败"; pill.className = "pill bad"; }
+  else { pill.textContent = "等待首次上报"; pill.className = "pill"; }
+  $("lastTs").textContent = data.last_report_ts || "--";
+  $("seq").textContent = data.seq;
+  const sec = Math.floor(data.elapsed_sec || 0);
+  $("elapsed").textContent = `${Math.floor(sec / 60)}分${String(sec % 60).padStart(2, "0")}秒`;
+  $("interval").textContent = data.interval;
+  const errs = [];
+  if (data.last_error) errs.push(`最近一次上报错误：${data.last_error}`);
+  if (data.script_error) errs.push(`脚本错误：${data.script_error}`);
+  if (data.cameras_error) errs.push(data.cameras_error);
+  $("errLine").textContent = errs.join("；");
+
+  const banner = $("scriptBanner");
+  banner.classList.toggle("show", !!data.script_active);
+
+  const grid = $("grid");
+  const nodes = data.nodes || [];
+  grid.innerHTML = nodes.map((node) => {
+    const rows = (node.codes || []).map((code) => {
+      const s = sensorByCode(code);
+      if (!s) return "";
+      const badge = `<span class="badge ${s.source}">${BADGE[s.source] || s.source}</span>`;
+      const errBadge = s.error ? ` <span class="badge error" title="${esc(s.error)}">错误</span>` : "";
+      // 大数字 = 最近一次成功上报到服务器的值；小字 = 按当前变化函数实时算出的预览值
+      const uploaded = s.last_value != null ? Number(s.last_value).toFixed(2) : "--";
+      const out = s.last_value != null && (s.last_value < s.range_min || s.last_value > s.range_max);
+      return `<div class="sensor-row" data-code="${s.code}" title="点击编辑 ${esc(s.name)}；大数字为最近一次上传值">
+        <div class="sname">${esc(s.name)}<small>${s.code} · ${s.range_min} ~ ${s.range_max} ${esc(s.unit)}</small></div>
+        <div class="sval ${out ? "out" : ""}">${uploaded}<i>${esc(s.unit)}</i><small class="live">实时 ${Number(s.value).toFixed(2)}</small></div>
+        <div>${badge}${errBadge}</div>
+      </div>`;
+    }).join("");
+    return `<section class="node-card">
+      <div class="node-head"><h2>${esc(node.name)}</h2><span>${node.sn}</span></div>
+      ${rows}
+    </section>`;
+  }).join("");
+  grid.querySelectorAll(".sensor-row").forEach((row) => {
+    row.addEventListener("click", () => openSensor(row.dataset.code));
+  });
+
+  renderActuators();
+  renderCameras();
+}
+
+/* ---------------- 执行器 ---------------- */
+function renderActuators() {
+  const grid = $("actuatorGrid");
+  const list = data?.actuators || [];
+  const MODE_TEXT = { auto: "自动（跟随平台指令）", on: "手动开", off: "手动关" };
+  grid.innerHTML = list.map((a) => {
+    const stateText = a.state ? "已吸合（开）" : "已断开（关）";
+    let sub = "当前无平台灌溉任务";
+    if (a.active) sub = `平台任务 #${a.task_id} 执行中，剩余 ${a.remaining_sec} 秒`;
+    else if (a.mode === "auto" && a.task_id) sub = `平台任务 #${a.task_id} 已结束`;
+    if (a.mode === "on") sub = "手动模式下继电器强制吸合，平台指令不改变状态；切回自动后恢复";
+    if (a.mode === "off") sub = "手动模式下继电器强制断开，平台指令不改变状态；切回自动后恢复";
+    return `<section class="node-card">
+      <div class="node-head"><h2>${esc(a.name)}</h2><span>${esc(a.node)} · ${esc(a.pin)}</span></div>
+      <div class="hw-body">
+        <div class="hw-line">
+          <span class="pill ${a.state ? "ok" : "bad"}">${stateText}</span>
+          <span class="k">模式：${MODE_TEXT[a.mode] || a.mode}</span>
+        </div>
+        <div class="hint">${esc(sub)}</div>
+        <div class="actuator-actions">
+          <button type="button" data-act="auto" class="${a.mode === "auto" ? "active" : ""}">自动（跟随平台）</button>
+          <button type="button" data-act="on" class="${a.mode === "on" ? "active" : ""}">手动开</button>
+          <button type="button" data-act="off" class="${a.mode === "off" ? "active" : ""}">手动关</button>
+        </div>
+      </div>
+    </section>`;
+  }).join("");
+  grid.querySelectorAll("[data-act]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      try {
+        const res = await fetch("/api/actuator", {
+          method: "POST", headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: btn.dataset.act }),
+        });
+        const body = await res.json();
+        toast(body.message || "已切换");
+        refresh();
+      } catch (e) { toast("操作失败：" + e.message); }
+    });
+  });
+}
+
+/* ---------------- 摄像头 ---------------- */
+function renderCameras() {
+  const grid = $("cameraGrid");
+  const cams = data?.cameras || [];
+  const key = JSON.stringify(cams) + "|" + (data?.cameras_error || "");
+  if (key === lastCamerasKey) return;
+  lastCamerasKey = key;
+  if (!cams.length) {
+    grid.innerHTML = `<section class="node-card"><div class="hw-body"><div class="hint">${
+      data?.cameras_error ? esc(data.cameras_error) : "暂无摄像头数据（等待首次同步）"
+    }</div></div></section>`;
+    return;
+  }
+  grid.innerHTML = cams.map((cam) => {
+    const id = cam.camera_id;
+    const online = cam.online === true || cam.status === 1;
+    const configured = cam.configured !== false && !!cam.full_stream;
+    const stateText = online ? "在线" : (configured ? "离线" : "未接入");
+    const stateCls = online ? "ok" : (configured ? "bad" : "");
+    const opened = previewOpen.has(id);
+    return `<section class="node-card">
+      <div class="node-head"><h2>${esc(cam.name || ("摄像头 " + id))}</h2><span>CAM-${id}</span></div>
+      <div class="hw-body">
+        <div class="camera-status">
+          <span class="pill ${stateCls}">${stateText}</span>
+          <span class="hint">${esc(cam.resolution || "--")}</span>
+        </div>
+        <div class="camera-actions">
+          ${configured
+            ? `<button type="button" data-cam-preview="${id}">${opened ? "关闭预览" : "显示预览"}</button>`
+            : `<span class="hint">未配置视频流</span>`}
+          ${cam.full_stream
+            ? `<a href="${esc(cam.full_stream)}" target="_blank" rel="noopener">打开视频流</a>` : ""}
+        </div>
+        <div class="camera-preview ${opened ? "show" : ""}" data-cam-box="${id}">
+          <img data-cam-img="${id}" ${opened && cam.full_stream ? `src="${esc(cam.full_stream)}"` : ""} alt="${esc(cam.name || "")}">
+        </div>
+      </div>
+    </section>`;
+  }).join("");
+  grid.querySelectorAll("[data-cam-preview]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const id = Number(btn.dataset.camPreview);
+      const box = grid.querySelector(`[data-cam-box="${id}"]`);
+      const img = grid.querySelector(`[data-cam-img="${id}"]`);
+      const cam = cams.find((c) => c.camera_id === id);
+      if (previewOpen.has(id)) {
+        previewOpen.delete(id);
+        box.classList.remove("show");
+        img.removeAttribute("src");
+        btn.textContent = "显示预览";
+      } else if (cam?.full_stream) {
+        previewOpen.add(id);
+        img.src = cam.full_stream;
+        box.classList.add("show");
+        btn.textContent = "关闭预览";
+      }
+    });
+  });
+}
+
+/* ---------------- 本地视频源（拖拽上传 + 解码进度 + 时间轴预览） ---------------- */
+let videoState = null;
+let lastFrameRefresh = 0;
+
+function renderVideo() {
+  if (!videoState) return;
+  const st = videoState;
+  const pill = $("videoPill");
+  const STATUS = {
+    idle: ["未上传", ""], decoding: [`解码中 ${Math.round((st.progress || 0) * 100)}%`, ""],
+    ready: ["已就绪", "ok"], error: ["解码失败", "bad"],
+  };
+  const [text, cls] = STATUS[st.status] || ["未知", ""];
+  pill.textContent = text;
+  pill.className = "pill " + cls;
+  $("videoName").textContent = st.file_name || "--";
+  const meta = [];
+  if (st.file_size) meta.push((st.file_size / 1048576).toFixed(1) + " MB");
+  if (st.duration) meta.push(st.duration + " 秒");
+  if (st.effective_fps) meta.push(st.effective_fps + " fps");
+  if (st.width) meta.push(st.width + "px 宽");
+  $("videoMeta").textContent = meta.join(" · ");
+
+  const percent = st.status === "ready" ? (st.timeline_percent || 0) : ((st.progress || 0) * 100);
+  $("timelineBar").style.width = Math.max(0, Math.min(100, percent)) + "%";
+  if (st.status === "ready") {
+    $("timelinePos").textContent = `时间轴 ${Number(st.timeline_pos || 0).toFixed(1)}s / ${st.duration}s`;
+    $("timelineInfo").textContent = `${st.decoded}/${st.total} 帧数据包 · 循环按时间轴输出`;
+  } else if (st.status === "decoding") {
+    $("timelinePos").textContent = "正在解码准备数据包…";
+    $("timelineInfo").textContent = `${st.decoded}/${st.total || "?"} 帧`;
+  } else {
+    $("timelinePos").textContent = "--";
+    $("timelineInfo").textContent = "";
+  }
+  $("videoMsg").textContent = st.error || "";
+  $("videoMsg").className = "msg " + (st.error ? "err" : "");
+
+  const box = $("videoPreviewBox");
+  if (st.status === "ready") {
+    box.style.display = "";
+    const now = Date.now();
+    if (now - lastFrameRefresh > 900) {
+      lastFrameRefresh = now;
+      $("videoPreview").src = `/api/video/frame?t=${now}`;
+    }
+  } else {
+    box.style.display = "none";
+  }
+}
+
+function uploadVideo(file) {
+  if (!file) return;
+  const okExt = /\.(mp4|avi|mov|mkv|webm|m4v|flv)$/i.test(file.name);
+  if (!okExt) {
+    $("videoMsg").textContent = "仅支持视频文件：mp4 / avi / mov / mkv / webm / m4v / flv";
+    $("videoMsg").className = "msg err";
+    return;
+  }
+  const dz = $("dropzone");
+  dz.classList.add("uploading");
+  $("uploadProgress").classList.add("show");
+  $("uploadProgressBar").style.width = "0%";
+  $("videoMsg").textContent = `正在上传 ${file.name}…`;
+  $("videoMsg").className = "msg";
+
+  const xhr = new XMLHttpRequest();
+  xhr.open("POST", `/api/video/upload?name=${encodeURIComponent(file.name)}`);
+  xhr.setRequestHeader("Content-Type", "application/octet-stream");
+  xhr.upload.onprogress = (e) => {
+    if (!e.lengthComputable) return;
+    const pct = Math.round((e.loaded / e.total) * 100);
+    $("uploadProgressBar").style.width = pct + "%";
+    $("videoMsg").textContent = `正在上传 ${file.name}… ${pct}%`;
+  };
+  xhr.onload = () => {
+    dz.classList.remove("uploading");
+    let body = {};
+    try { body = JSON.parse(xhr.responseText || "{}"); } catch { body = {}; }
+    if (xhr.status === 200 && body.ok) {
+      $("videoMsg").textContent = body.message || "上传成功，开始解码";
+      $("videoMsg").className = "msg ok";
+      toast("视频已上传，开始自动解码");
+    } else {
+      $("videoMsg").textContent = body.message || `上传失败（HTTP ${xhr.status}）`;
+      $("videoMsg").className = "msg err";
+      toast(body.message || "上传失败");
+    }
+    setTimeout(() => { $("uploadProgress").classList.remove("show"); }, 800);
+    refresh();
+  };
+  xhr.onerror = () => {
+    dz.classList.remove("uploading");
+    $("videoMsg").textContent = "上传失败：无法连接本地模拟器服务";
+    $("videoMsg").className = "msg err";
+  };
+  xhr.send(file);
+}
+
+const dropzone = $("dropzone");
+dropzone.addEventListener("click", () => $("videoFile").click());
+$("videoFile").addEventListener("change", (e) => {
+  uploadVideo(e.target.files?.[0]);
+  e.target.value = "";
+});
+["dragenter", "dragover"].forEach((ev) => dropzone.addEventListener(ev, (e) => {
+  e.preventDefault(); e.stopPropagation(); dropzone.classList.add("drag");
+}));
+["dragleave", "drop"].forEach((ev) => dropzone.addEventListener(ev, (e) => {
+  e.preventDefault(); e.stopPropagation(); dropzone.classList.remove("drag");
+}));
+dropzone.addEventListener("drop", (e) => {
+  const file = e.dataTransfer?.files?.[0];
+  if (file) uploadVideo(file);
+});
+
+async function refresh() {
+  try {
+    const [res, vres] = await Promise.all([
+      fetch("/api/state", { cache: "no-store" }),
+      fetch("/api/video/state", { cache: "no-store" }).catch(() => null),
+    ]);
+    const body = await res.json();
+    if (body.ok) { data = body.data; render(); }
+    if (vres) {
+      const vbody = await vres.json();
+      if (vbody.ok) { videoState = vbody.data; renderVideo(); }
+    }
+  } catch (e) { /* 面板与模拟器同进程，一般不会失败 */ }
+}
+
+/* ---------------- 传感器弹窗 ---------------- */
+function selectedMode() {
+  return document.querySelector('input[name="smMode"]:checked')?.value || "auto";
+}
+
+function syncModeBoxes() {
+  const mode = selectedMode();
+  $("smFixedBox").style.display = mode === "fixed" ? "" : "none";
+  $("smFormulaBox").style.display = mode === "formula" ? "" : "none";
+}
+
+function openSensor(code) {
+  const s = sensorByCode(code);
+  if (!s) return;
+  editingCode = code;
+  $("smTitle").textContent = `编辑 · ${s.name}（${s.code}）`;
+  const uploadedText = s.last_value != null ? `${Number(s.last_value).toFixed(2)} ${s.unit}` : "尚未上报";
+  $("smNow").textContent = `已上报 ${uploadedText} · 实时 ${Number(s.value).toFixed(2)} ${s.unit}`;
+  $("smRange").textContent = `  量程 ${s.range_min} ~ ${s.range_max} ${s.unit}`;
+  document.querySelectorAll('input[name="smMode"]').forEach((el) => { el.checked = el.value === s.mode; });
+  $("smFixed").value = s.fixed_value != null ? s.fixed_value : Number(s.value).toFixed(2);
+  $("smExpr").value = s.expr || "22 + 5 * sin(t / 120)";
+  $("smMsg").textContent = s.error || "";
+  $("smMsg").className = "msg " + (s.error ? "err" : "");
+  syncModeBoxes();
+  $("sensorMask").classList.add("show");
+}
+
+async function saveSensor() {
+  if (!editingCode) return;
+  const mode = selectedMode();
+  const payload = { code: editingCode, mode };
+  if (mode === "fixed") payload.value = $("smFixed").value;
+  if (mode === "formula") payload.expr = $("smExpr").value;
+  try {
+    const res = await fetch("/api/sensor", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+    });
+    const body = await res.json();
+    if (!body.ok) {
+      $("smMsg").textContent = body.message || "保存失败";
+      $("smMsg").className = "msg err";
+      return;
+    }
+    $("sensorMask").classList.remove("show");
+    toast(body.message || "已保存");
+    refresh();
+  } catch (e) {
+    $("smMsg").textContent = "请求失败：" + e.message;
+    $("smMsg").className = "msg err";
+  }
+}
+
+/* ---------------- 函数脚本弹窗 ---------------- */
+function openScript() {
+  $("scriptSource").value = data?.script_source || "";
+  $("scMsg").textContent = "";
+  $("scMsg").className = "msg";
+  $("scriptFile").value = "";
+  $("scriptMask").classList.add("show");
+}
+
+async function saveScript(source, closeAfter = true) {
+  try {
+    const res = await fetch("/api/script", {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ source }),
+    });
+    const body = await res.json();
+    $("scMsg").textContent = body.message || "";
+    $("scMsg").className = "msg " + (body.ok ? "ok" : "err");
+    if (body.ok) {
+      toast(body.message);
+      if (closeAfter) $("scriptMask").classList.remove("show");
+      refresh();
+    }
+  } catch (e) {
+    $("scMsg").textContent = "请求失败：" + e.message;
+    $("scMsg").className = "msg err";
+  }
+}
+
+/* ---------------- 事件绑定 ---------------- */
+document.querySelectorAll("[data-close]").forEach((btn) => {
+  btn.addEventListener("click", () => $(btn.dataset.close).classList.remove("show"));
+});
+document.querySelectorAll(".modal-mask").forEach((mask) => {
+  mask.addEventListener("click", (e) => { if (e.target === mask) mask.classList.remove("show"); });
+});
+document.querySelectorAll('input[name="smMode"]').forEach((el) => el.addEventListener("change", syncModeBoxes));
+$("smSave").addEventListener("click", saveSensor);
+
+$("btnScript").addEventListener("click", openScript);
+$("btnScriptEdit").addEventListener("click", openScript);
+$("btnTemplate").addEventListener("click", () => {
+  $("scriptSource").value = TEMPLATE;
+  $("scMsg").textContent = "已填入示例模板，可按需修改后保存";
+  $("scMsg").className = "msg ok";
+});
+$("scSave").addEventListener("click", () => saveScript($("scriptSource").value));
+$("btnClearScript").addEventListener("click", () => {
+  $("scriptSource").value = "";
+  saveScript("", false);
+});
+$("scriptFile").addEventListener("change", (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    $("scriptSource").value = String(reader.result || "");
+    $("scMsg").textContent = `已导入文件 ${file.name}，点击“保存并应用”生效`;
+    $("scMsg").className = "msg ok";
+  };
+  reader.readAsText(file, "utf-8");
+});
+
+$("btnReport").addEventListener("click", async () => {
+  try {
+    const res = await fetch("/api/report-now", { method: "POST" });
+    const body = await res.json();
+    toast(body.message || "已触发上报");
+    setTimeout(refresh, 600);
+    setTimeout(refresh, 1600);
+  } catch (e) { toast("触发失败：" + e.message); }
+});
+$("btnReset").addEventListener("click", async () => {
+  if (!confirm("确认把所有传感器和函数脚本恢复为自动模型？")) return;
+  try {
+    const res = await fetch("/api/reset", { method: "POST" });
+    const body = await res.json();
+    toast(body.message || "已恢复");
+    refresh();
+  } catch (e) { toast("操作失败：" + e.message); }
+});
+
+refresh();
+setInterval(refresh, 1000);
+</script>
+</body>
+</html>

@@ -1,0 +1,168 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>微农云智 · 微农园环境监测数据大屏</title>
+<link rel="stylesheet" href="{{ url_for('static', filename='screen.css') }}">
+</head>
+<body>
+<svg class="svg-sprite" xmlns="http://www.w3.org/2000/svg">
+  <symbol id="i-temp" viewBox="0 0 24 24"><path d="M12 3a3 3 0 0 0-3 3v7.2a5 5 0 1 0 6 0V6a3 3 0 0 0-3-3Z"/><path d="M12 8v8"/></symbol>
+  <symbol id="i-water" viewBox="0 0 24 24"><path d="M12 3s6 6.2 6 11a6 6 0 0 1-12 0c0-4.8 6-11 6-11Z"/></symbol>
+  <symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/></symbol>
+  <symbol id="i-wind" viewBox="0 0 24 24"><path d="M3 8h11a3 3 0 1 0-3-3"/><path d="M3 12h15a3 3 0 1 1-3 3"/><path d="M3 16h7"/></symbol>
+  <symbol id="i-leaf" viewBox="0 0 24 24"><path d="M20 4C11 4 5 8 5 15c0 2 1 4 3 5 6 1 11-4 12-16Z"/><path d="M5 20c2-7 7-10 11-12"/></symbol>
+  <symbol id="i-bolt" viewBox="0 0 24 24"><path d="M13 2 4 14h6l-1 8 9-12h-6l1-8Z"/></symbol>
+  <symbol id="i-rain" viewBox="0 0 24 24"><path d="M7 15a4 4 0 0 1 0-8 5 5 0 0 1 9.6-1A3.5 3.5 0 0 1 17 15H7Z"/><path d="M8 18l-1 3M12 18l-1 3M16 18l-1 3"/></symbol>
+  <symbol id="i-device" viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="2"/><path d="M10 7h4M10 17h4"/></symbol>
+  <symbol id="i-alarm" viewBox="0 0 24 24"><path d="M12 3a6 6 0 0 0-6 6v4l-2 3h16l-2-3V9a6 6 0 0 0-6-6Z"/><path d="M10 19a2 2 0 0 0 4 0"/></symbol>
+</svg>
+
+<div class="dashboard">
+  <header class="topbar">
+    <div class="brand">
+      <div class="logo">MF</div>
+      <div class="brand-text">
+        <h1>微农云智 <span id="farmHeading">· 微农园环境监测数据大屏</span></h1>
+        <p>MICROFARM CLOUD · ENVIRONMENT MONITORING</p>
+      </div>
+    </div>
+    <div class="top-right">
+      <select id="farmSelect" class="ghost-btn farm-select" title="切换微农园数据源">
+        <option value="1">加载数据源…</option>
+      </select>
+      <div class="clock"><span id="clockTime">--:--:--</span><span id="clockDate">----</span></div>
+      <a id="authBtn" class="ghost-btn auth-btn" href="/login">登录</a>
+      <button id="simulateBtn" class="ghost-btn" type="button">模拟采集</button>
+    </div>
+  </header>
+
+  <section class="summary-row">
+    <article class="summary-card">
+      <div class="summary-icon temp"><svg><use href="#i-temp"></use></svg></div>
+      <div><p>平均气温</p><strong id="sumTemp">--</strong><em>℃</em></div>
+    </article>
+    <article class="summary-card">
+      <div class="summary-icon water"><svg><use href="#i-water"></use></svg></div>
+      <div><p>平均湿度</p><strong id="sumHumi">--</strong><em>%</em></div>
+    </article>
+    <article class="summary-card">
+      <div class="summary-icon device"><svg><use href="#i-device"></use></svg></div>
+      <div><p>在线设备</p><strong id="sumOnline">--</strong><em>台</em></div>
+    </article>
+    <article class="summary-card">
+      <div class="summary-icon rain"><svg><use href="#i-rain"></use></svg></div>
+      <div><p>今日降雨</p><strong id="sumRain">--</strong><em>mm</em></div>
+    </article>
+    <article class="summary-card">
+      <div class="summary-icon alarm"><svg><use href="#i-alarm"></use></svg></div>
+      <div><p>今日告警</p><strong id="sumAlarm">--</strong><em>条</em></div>
+    </article>
+  </section>
+
+  <main class="main-grid">
+    <aside class="col left">
+      <section class="panel sensor-panel">
+        <div class="panel-head"><span class="mark"></span><h2>环境传感器实时值</h2><span class="live-tag">LIVE</span></div>
+        <div id="sensorList" class="sensor-list"></div>
+      </section>
+      <section class="panel alert-panel">
+        <div class="panel-head"><span class="mark"></span><h2>实时告警</h2></div>
+        <div id="alertList" class="alert-list"></div>
+      </section>
+    </aside>
+
+    <section class="col center">
+      <section class="panel video-panel">
+        <div class="panel-head"><span class="mark"></span><h2>微农园视频监控 · <span id="cameraTitle">0 路接入</span></h2><span class="muted" id="cameraSummary">ESP32-S3 · MJPEG</span></div>
+        <div id="cameraGrid" class="video-grid"></div>
+      </section>
+
+      <section class="panel chart-panel air-panel">
+        <div class="panel-head">
+          <span class="mark"></span><h2>空气温湿度趋势（近 1 小时）</h2>
+          <div class="legend"><span class="dot orange"></span>空气温度<span class="dot blue"></span>空气湿度</div>
+        </div>
+        <canvas id="airChart" height="250"></canvas>
+      </section>
+
+      <div class="chart-row">
+        <section class="panel chart-panel">
+          <div class="panel-head"><span class="mark"></span><h2>土壤温湿度趋势</h2></div>
+          <canvas id="soilChart" height="185"></canvas>
+        </section>
+        <section class="panel chart-panel">
+          <div class="panel-head"><span class="mark"></span><h2>降雨量（近 24 小时）</h2></div>
+          <canvas id="rainChart" height="185"></canvas>
+        </section>
+      </div>
+    </section>
+
+    <aside class="col right">
+      <section class="panel radar-panel">
+        <div class="panel-head"><span class="mark"></span><h2>土壤养分（N/P/K）</h2></div>
+        <canvas id="radarChart" height="230"></canvas>
+      </section>
+      <section class="panel device-panel">
+        <div class="panel-head"><span class="mark"></span><h2>采集设备状态</h2></div>
+        <div class="device-row">
+          <span class="device-id" id="deviceId">N-01</span>
+          <span class="device-status" id="deviceStatus">在线</span>
+          <span class="device-dot"></span>
+        </div>
+        <div class="device-meta"><span>最后上报</span><b id="lastSeen">--</b></div>
+        <div class="device-meta"><span>所属区域</span><b id="deviceLoc">A 区 1 号垄</b></div>
+      </section>
+      <section class="panel system-panel">
+        <div class="panel-head"><span class="mark"></span><h2>系统说明</h2></div>
+        <div class="system-line"><span>技术平台</span><p id="sysStack">--</p></div>
+        <div class="system-line"><span>数据链路</span><p id="sysLink">--</p></div>
+        <div class="system-line"><span>采集周期</span><p id="sysPeriod">--</p></div>
+        <div class="system-line"><span>视频接入</span><p id="sysVideo">--</p></div>
+      </section>
+    </aside>
+  </main>
+
+  <section class="extra-grid">
+    <article class="panel extra-panel">
+      <div class="panel-head"><span class="mark"></span><h2>光照强度趋势</h2><span class="muted">近 1 小时 · lux</span></div>
+      <canvas id="lightChart"></canvas>
+    </article>
+    <article class="panel extra-panel">
+      <div class="panel-head"><span class="mark"></span><h2>风速与风向</h2><span class="muted">双轴</span></div>
+      <canvas id="windChart"></canvas>
+    </article>
+    <article class="panel extra-panel">
+      <div class="panel-head"><span class="mark"></span><h2>土壤 pH 与 EC</h2><span class="muted">双轴</span></div>
+      <canvas id="phChart"></canvas>
+    </article>
+    <article class="panel extra-panel">
+      <div class="panel-head"><span class="mark"></span><h2>土壤氮磷钾</h2><span class="muted">当前值柱状图</span></div>
+      <canvas id="npkChart"></canvas>
+    </article>
+    <article class="panel extra-panel">
+      <div class="panel-head"><span class="mark"></span><h2>空气温度仪表</h2><span class="muted">当前值</span></div>
+      <canvas id="tempGauge"></canvas>
+    </article>
+    <article class="panel extra-panel">
+      <div class="panel-head"><span class="mark"></span><h2>土壤湿度仪表</h2><span class="muted">当前值</span></div>
+      <canvas id="soilGauge"></canvas>
+    </article>
+    <article class="panel extra-panel">
+      <div class="panel-head"><span class="mark"></span><h2>风向罗盘</h2><span class="muted">0° = 北</span></div>
+      <canvas id="windCompass"></canvas>
+    </article>
+    <article class="panel extra-panel">
+      <div class="panel-head"><span class="mark"></span><h2>全部指标当前值</h2><span class="muted">归一化横向对比</span></div>
+      <canvas id="metricBars"></canvas>
+    </article>
+  </section>
+
+  <div class="toast" id="toast"><span class="toast-dot"></span><div><b id="toastTitle">正常数据接入</b><p id="toastText">系统运行正常</p></div></div>
+</div>
+<script src="{{ url_for('static', filename='screen.js') }}"></script>
+</body>
+</html>
+
+
