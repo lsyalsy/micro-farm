@@ -649,29 +649,34 @@ function drawMetricBars(canvas, latest) {
     ["土壤钾", latest.soil_k?.value, 6, "mg/kg"],
     ["降雨量", latest.rainfall?.value, 80, "mm"],
   ];
-  const cols = 2;
+  // 矮而窄的容器使用单列，避免 13 项挤成 7 行导致文字和进度条重叠
+  const compact = h < 170;
+  const cols = compact ? 1 : 2;
   const rows = Math.ceil(items.length / cols);
   const colW = (w - 16) / cols;
   const rowH = (h - 12) / rows;
-  ctx.font = "8.5px Microsoft YaHei";
+  const labelW = compact ? 52 : 46;
+  const valueW = compact ? 86 : 72;
+  const fontSize = compact ? 9 : 8.5;
+  ctx.font = `${fontSize}px Microsoft YaHei`;
   items.forEach(([label, value, max, unit], i) => {
     const col = Math.floor(i / rows);
     const row = i % rows;
     const x = 8 + col * colW;
-    const y = 8 + row * rowH;
-    const barW = colW - 58;
+    const y = 6 + row * rowH;
+    const barW = Math.max(24, colW - labelW - valueW);
     const v = Number(value);
     const ratio = Number.isFinite(v) ? Math.max(0, Math.min(v / max, 1)) : 0;
     ctx.fillStyle = "rgba(126,166,163,.9)";
     ctx.textAlign = "left";
     ctx.fillText(label, x, y + rowH * 0.55);
     ctx.fillStyle = "rgba(55,224,213,.10)";
-    ctx.fillRect(x + 46, y + rowH * 0.28, barW, rowH * 0.38);
+    ctx.fillRect(x + labelW, y + rowH * 0.30, barW, Math.max(3, rowH * 0.34));
     ctx.fillStyle = i % 2 ? "#55b9ff" : "#2be3d1";
-    ctx.fillRect(x + 46, y + rowH * 0.28, Math.max(barW * ratio, 1.5), rowH * 0.38);
+    ctx.fillRect(x + labelW, y + rowH * 0.30, Math.max(barW * ratio, 1.5), Math.max(3, rowH * 0.34));
     ctx.fillStyle = "#e2f8f4";
     ctx.textAlign = "right";
-    ctx.fillText(`${fmt(v, 1)} ${unit === "lux" ? "" : unit}`.trim(), x + colW - 4, y + rowH * 0.55);
+    ctx.fillText(`${fmt(v, 1)} ${unit === "lux" ? "" : unit}`.trim(), x + colW - 4, y + rowH * 0.58);
   });
 }
 

@@ -122,6 +122,7 @@ a.ghost-btn{text-decoration:none;display:inline-flex;align-items:center}
 .dot.orange{background:var(--orange)}
 .dot.blue{background:var(--blue)}
 .dot.green{background:var(--green)}
+.dot.purple{background:var(--purple)}
 
 /* ---------------- 中列：视频与图表 ---------------- */
 .center{display:grid;grid-template-rows:1.5fr 1.28fr 1fr;gap:12px}
@@ -179,6 +180,9 @@ a.ghost-btn{text-decoration:none;display:inline-flex;align-items:center}
 .extra-panel canvas{flex:1;width:100%;min-height:0;display:block;padding:3px 10px 6px}
 .extra-panel .panel-head{flex-basis:34px}
 .priority-grid .panel-head h2{font-size:13px}
+.priority-grid .legend{font-size:9px;gap:4px}
+.priority-grid .legend .dot{width:5px;height:5px;flex-basis:5px}
+.metrics-panel canvas{padding:2px 10px 5px}
 
 /* ---------------- 浮动提示 ---------------- */
 .toast{position:fixed;right:328px;bottom:16px;width:262px;padding:11px 13px;border-radius:10px;border:1px solid var(--line2);background:linear-gradient(160deg,rgba(12,42,38,.97),rgba(6,24,22,.97));

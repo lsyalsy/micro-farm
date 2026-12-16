@@ -82,10 +82,10 @@
 
       <section class="panel chart-panel air-panel">
         <div class="panel-head">
-          <span class="mark"></span><h2>空气温湿度趋势（近 1 小时）</h2>
-          <div class="legend"><span class="dot orange"></span>空气温度<span class="dot blue"></span>空气湿度</div>
+          <span class="mark"></span><h2>土壤 pH 与 EC 趋势（近 1 小时）</h2>
+          <div class="legend"><span class="dot purple"></span>土壤 pH<span class="dot blue"></span>土壤 EC</div>
         </div>
-        <canvas id="airChart" height="250"></canvas>
+        <canvas id="phChart" height="250"></canvas>
       </section>
 
       <div class="chart-row">
@@ -93,9 +93,9 @@
           <div class="panel-head"><span class="mark"></span><h2>土壤温湿度趋势</h2></div>
           <canvas id="soilChart" height="185"></canvas>
         </section>
-        <section class="panel chart-panel">
-          <div class="panel-head"><span class="mark"></span><h2>光照强度趋势</h2><span class="muted">近 1 小时 · lux</span></div>
-          <canvas id="lightChart" height="185"></canvas>
+        <section class="panel chart-panel metrics-panel">
+          <div class="panel-head"><span class="mark"></span><h2>全部指标当前值</h2><span class="muted">归一化对比</span></div>
+          <canvas id="metricBars" height="185"></canvas>
         </section>
       </div>
     </section>
@@ -128,12 +128,15 @@
 
   <section class="extra-grid priority-grid">
     <article class="panel extra-panel">
-      <div class="panel-head"><span class="mark"></span><h2>土壤 pH 与 EC</h2><span class="muted">双轴趋势</span></div>
-      <canvas id="phChart"></canvas>
+      <div class="panel-head">
+        <span class="mark"></span><h2>空气温湿度趋势</h2>
+        <div class="legend"><span class="dot orange"></span>温度<span class="dot blue"></span>湿度</div>
+      </div>
+      <canvas id="airChart"></canvas>
     </article>
     <article class="panel extra-panel">
-      <div class="panel-head"><span class="mark"></span><h2>全部指标当前值</h2><span class="muted">归一化横向对比</span></div>
-      <canvas id="metricBars"></canvas>
+      <div class="panel-head"><span class="mark"></span><h2>光照强度趋势</h2><span class="muted">近 1 小时 · lux</span></div>
+      <canvas id="lightChart"></canvas>
     </article>
     <article class="panel extra-panel">
       <div class="panel-head"><span class="mark"></span><h2>降雨量（近 24 小时）</h2><span class="muted">按整点汇总 · mm</span></div>
