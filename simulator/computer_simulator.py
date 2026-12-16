@@ -38,6 +38,7 @@ import camera_service
 
 BASE_DIR = Path(__file__).resolve().parent
 ZONE_PORTS = {"a": 8201, "b": 8202, "c": 8203}
+ZONE_LOCK = threading.Lock()
 ZONE_NAMES = {"a": "A区种植区", "b": "B区种植区", "c": "温室育苗区"}
 ZONE_FILE = os.path.join(str(BASE_DIR), "zone_videos.json")
 
@@ -753,22 +754,23 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "message": "未知分区"}, 400)
                 return
             port = ZONE_PORTS[zone]
-            killed = kill_zone_processes(port)
-            # 兜底：如果还有任何监听该端口的进程（比如不是 camera_service），也清掉
-            for _ in range(3):
-                old = pid_on_port(port)
-                if not old:
-                    break
-                subprocess.run(["taskkill", "/F", "/PID", str(old)], capture_output=True, timeout=10)
-                time.sleep(0.8)
-            if killed:
-                time.sleep(0.5)
-            try:
-                start_zone_service(port, fp)
-            except Exception as exc:
-                self._json({"ok": False, "message": f"启动分区视频服务失败：{exc}"}, 500)
-                return
-            ok = wait_port_health(port)
+            with ZONE_LOCK:  # 防止双击/并发指派各起一个实例
+                killed = kill_zone_processes(port)
+                # 兜底：如果还有任何监听该端口的进程（比如不是 camera_service），也清掉
+                for _ in range(3):
+                    old = pid_on_port(port)
+                    if not old:
+                        break
+                    subprocess.run(["taskkill", "/F", "/PID", str(old)], capture_output=True, timeout=10)
+                    time.sleep(0.8)
+                if killed:
+                    time.sleep(0.5)
+                try:
+                    start_zone_service(port, fp)
+                except Exception as exc:
+                    self._json({"ok": False, "message": f"启动分区视频服务失败：{exc}"}, 500)
+                    return
+                ok = wait_port_health(port)
             if ok:
                 m = load_zone_map()
                 m[zone] = name
