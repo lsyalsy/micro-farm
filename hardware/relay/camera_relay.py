@@ -170,6 +170,11 @@ class CameraRelay(threading.Thread):
                 cap.set(cv2.CAP_PROP_FRAME_WIDTH, 480)
                 cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 270)
                 cap.set(cv2.CAP_PROP_FPS, 30)
+                # 暗光自动曝光会把 UVC 摄像头降到 15fps；演示时固定约 1/60s。
+                if str(self.config.__dict__.get("manual_exposure", -6)) not in ("", "auto"):
+                    exposure = float(self.config.__dict__.get("manual_exposure", -6))
+                    cap.set(cv2.CAP_PROP_AUTO_EXPOSURE, 0.25)
+                    cap.set(cv2.CAP_PROP_EXPOSURE, exposure)
                 if not cap.isOpened():
                     raise RuntimeError(f"USB 摄像头 {index} 无法打开")
                 self.log(f"USB 摄像头 {index} 已打开，开始采集")

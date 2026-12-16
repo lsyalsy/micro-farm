@@ -42,9 +42,11 @@ simulator/_*.err
 simulator/_run.log
 hardware/camera/*.local.py
 hardware/relay/*.local.json
+hardware/relay/*.tmp
+hardware/relay/vm_info.tmp
 hardware/camera/device_backup_*/
 hardware/camera/probe_camera.py
-hardware/relay/*.tmp
+启动说明.local.txt
 
 # 密钥与本地敏感配置（仓库只提供 .example 模板）
 .env

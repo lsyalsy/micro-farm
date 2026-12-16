@@ -22,8 +22,12 @@ function esc(text) {
   }[c]));
 }
 
+const initialFarmParam = Number(new URLSearchParams(window.location.search).get("farm_id"));
+let savedFarmId = 0;
+try { savedFarmId = Number(localStorage.getItem("mf_screen_farm")) || 0; } catch { /* ignore */ }
 const state = {
   data: null, timer: null, cameraTimer: null, toastTimer: null, toastKey: "",
+  farmId: initialFarmParam || savedFarmId || 1,
   dashboardSeq: 0, cameraSeq: 0, dashboardLoading: false, cameraLoading: false,
 };
 
@@ -307,7 +311,7 @@ async function loadCameras() {
   state.cameraLoading = true;
   const seq = ++state.cameraSeq;
   try {
-    const body = await getJSON("/api/cameras");
+    const body = await getJSON(`/api/cameras?farm_id=${state.farmId}`);
     if (seq !== state.cameraSeq || document.hidden) return;
     renderCameras(body.data || []);
   } catch {
@@ -799,8 +803,9 @@ async function load() {
   state.dashboardLoading = true;
   const seq = ++state.dashboardSeq;
   try {
-    const body = await getJSON("/api/screen/dashboard");
+    const body = await getJSON(`/api/screen/dashboard?farm_id=${state.farmId}`);
     if (seq !== state.dashboardSeq) return;
+    if (Number(body.farm?.farm_id) !== Number(state.farmId)) return;
     state.data = body;
     const fresh = body.fresh !== false;
     const pill = $("livePill");
@@ -823,10 +828,44 @@ async function load() {
   }
 }
 
+async function loadFarms() {
+  try {
+    const body = await getJSON("/api/screen/farms");
+    const farms = body.data || [];
+    const select = $("farmSelect");
+    if (!farms.length) { select.style.display = "none"; return; }
+    if (!farms.some((farm) => farm.farm_id === state.farmId)) state.farmId = farms[0].farm_id;
+    select.innerHTML = farms.map((farm) =>
+      `<option value="${farm.farm_id}">${esc(farm.name)}</option>`).join("");
+    select.value = String(state.farmId);
+    select.addEventListener("change", () => selectFarm(Number(select.value)));
+  } catch {
+    $("farmSelect").style.display = "none";
+  }
+}
+
+function selectFarm(farmId) {
+  if (!farmId || farmId === state.farmId) return;
+  state.farmId = farmId;
+  try { localStorage.setItem("mf_screen_farm", String(farmId)); } catch { /* ignore */ }
+  const url = new URL(window.location.href);
+  url.searchParams.set("farm_id", String(farmId));
+  history.replaceState(null, "", url);
+  state.dashboardSeq += 1;
+  state.cameraSeq += 1;
+  state.dashboardLoading = false;
+  state.cameraLoading = false;
+  stopAllCameraFeeds();
+  $("cameraGrid").innerHTML = "";
+  load();
+  loadCameras();
+}
+
 async function init() {
   clock();
   setInterval(clock, 1000);
   loadSession();
+  await loadFarms();
   load();
   loadCameras();
   state.timer = setInterval(load, 3000);

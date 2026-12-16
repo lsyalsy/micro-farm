@@ -44,6 +44,8 @@ svg{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.7;stroke
 .brand-text h1 span{font-size:13px;color:#a7c6bf;font-weight:400;letter-spacing:.04em}
 .brand-text p{margin:3px 0 0;font-size:8.5px;letter-spacing:.24em;color:rgba(138,169,162,.72);white-space:nowrap}
 .top-right{display:flex;align-items:center;gap:12px;flex-wrap:nowrap}
+.farm-select{max-width:190px;padding:6px 10px;border:1px solid var(--line2);border-radius:8px;background:#071d20;color:#dff9f3;font-size:12px;outline:none}
+.farm-select:focus{border-color:var(--teal)}
 .live-pill{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:99px;border:1px solid rgba(127,227,166,.24);background:rgba(127,227,166,.08);color:#b7f2cd;font-size:11px;white-space:nowrap}
 .live-pill i{width:6px;height:6px;border-radius:50%;background:var(--green);animation:pulse 1.8s infinite}
 .live-pill.stale{border-color:rgba(245,179,92,.35);background:rgba(245,179,92,.10);color:#ffd9a6}

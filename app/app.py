@@ -976,8 +976,10 @@ def camera_frame_fresh(camera: dbx.Row) -> bool:
 
 def async_live_statuses() -> dict[int, dict]:
     """读取独立直播服务状态；失败时返回空字典并回退到旧帧经纪。"""
+    if os.environ.get("ENABLE_ASYNC_LIVE_STATUS", "1") == "0":
+        return {}
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8101/status", timeout=0.35) as resp:
+        with urllib.request.urlopen("http://127.0.0.1:8101/status", timeout=0.2) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
         return {int(item["camera_id"]): item for item in payload.get("data", [])}
     except Exception:

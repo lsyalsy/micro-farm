@@ -116,6 +116,20 @@ FARM_ID = 2
 
 > 原 ESP32 MJPEG 图传通常只稳定支持一个客户端。大屏和管理端同时打开时，如果画面卡住，先关闭其中一个页面再刷新。直传方式由设备主动上传，不受这个单客户端拉流限制。
 
+### 方式 C：电脑/虚拟机中继与异步直播（多人观看推荐）
+
+`hardware/relay/camera_relay.py` 可把局域网 ESP32 MJPEG 或电脑 USB 摄像头推送到服务器：
+
+- ESP32：`source_url=http://<ESP32_IP>:81/stream`，低帧率源建议 `batch_frames=1`、`upload_workers=3`；
+- USB：`source_url=camera:0`，需要 `opencv-python-headless`，建议 `fps_limit=25`、`batch_frames=5`、`upload_workers=8`；
+- 每路独立线程和最新帧队列，发送积压时丢旧帧；新增摄像头时复制一个配置项并使用独立 `camera_id/token`；
+- 服务器 `microfarm-live.service`（127.0.0.1:8101）负责异步 ingest/broadcast，浏览器观看 `/live/stream/<id>`，不占用 gunicorn 视频线程；
+- 私有配置 `cameras.local.json`、`webcam.local.json` 含 Token，已被 `.gitignore` 忽略；公共模板只放 `cameras.example.json`。
+
+Windows 演示入口为仓库根目录 `启动明天演示.bat`，会检查并启动模拟器、frpc、USB 与 ESP32 中继。`start_relay.ps1` 只启动中继且避免重复进程。虚拟机中的 `microfarm-relay.service` 已配置但默认停止，避免与 Windows 同时抢占 ESP32；需要脱离 Windows 时先停止 Windows 的 `cameras.local.json` 转发，再在虚拟机执行 `systemctl --user start microfarm-relay`。
+
+2026-12-17 实测：课程 MicroPython 的 `cam.stream()` 约 5fps，`snapshot()` QVGA 约 2.6fps、QQVGA 约 4.4fps；USB 摄像头固定曝光 `-6`、480×270/JPEG60 后，云端观看约 30fps。ESP32 若要达到传感器标称的更高帧率，仍需匹配板级引脚的 ESP-IDF/Arduino 原生驱动，当前尚未替换 MicroPython 固件。
+
 ## 4. 平台接口
 
 | 方法 | 路径 | 用途 |
