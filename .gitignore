@@ -23,15 +23,23 @@ env/
 
 # 运行时产物
 *.log
+*.err
 app/farm.db
 app/microfarm.db
 app/*.db
+*.db-shm
+*.db-wal
 app/data/
 app/uploads/*
 !app/uploads/.gitkeep
+app/_snapshot_status.json
+app/patch_features.py
 simulator/logs/
 simulator/videos/
 simulator/__pycache__/
+simulator/zone_videos.json
+simulator/_*.err
+simulator/_run.log
 
 # 密钥与本地敏感配置（仓库只提供 .example 模板）
 .env

@@ -1,0 +1,350 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>农事与规则 · 微农云智</title>
+<style>
+  :root{--bg:#041416;--panel:rgba(7,37,41,.86);--line:rgba(55,224,213,.18);--text:#dcf8f4;
+    --muted:#7ea6a3;--teal:#2be3d1;--green:#77f2a8;--orange:#ffb45a;--red:#ff7070}
+  *{box-sizing:border-box}
+  body{margin:0;background:linear-gradient(180deg,#041416,#051c1f 55%,#041416);min-height:100vh;
+    color:var(--text);font:13px/1.5 "Microsoft YaHei","PingFang SC",system-ui,sans-serif}
+  .top{display:flex;align-items:center;justify-content:space-between;padding:12px 20px;
+    border-bottom:1px solid var(--line)}
+  .top h1{margin:0;font-size:17px;font-weight:600}
+  .top .sub{font-size:11px;color:var(--muted);margin-left:10px}
+  .top a{color:var(--teal);text-decoration:none;font-size:12px;margin-left:14px}
+  .wrap{padding:14px 20px 40px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;max-width:1500px;margin:0 auto}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:12px 14px;position:relative}
+  .card::before{content:"";position:absolute;left:0;top:0;width:36px;height:1px;background:var(--teal);opacity:.6}
+  .card h2{margin:0 0 10px;font-size:13px;font-weight:600;color:#c9f4ee;display:flex;gap:8px;align-items:center}
+  .card h2::before{content:"";width:3px;height:12px;background:var(--teal);border-radius:2px}
+  .hint{color:var(--muted);font-size:11px}
+  .wide{grid-column:1 / -1}
+  label{display:block;font-size:11px;color:var(--muted);margin:0 0 3px}
+  input,select,textarea{font:inherit;padding:5px 7px;border-radius:5px;border:1px solid var(--line);
+    background:#03191b;color:var(--text);outline:none}
+  input,select{width:100%}
+  .row{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-end;margin-bottom:8px}
+  .row>div{flex:1;min-width:110px}
+  button{font:inherit;cursor:pointer;padding:6px 12px;border-radius:5px;border:1px solid rgba(55,224,213,.35);
+    background:rgba(43,227,209,.1);color:#c9f4ee;font-size:12px}
+  button:hover{background:rgba(43,227,209,.2)}
+  button.danger{border-color:rgba(255,112,112,.4);color:#ff9a9a}
+  table{width:100%;border-collapse:collapse;font-size:12px}
+  th,td{text-align:left;padding:5px 6px;border-bottom:1px dashed rgba(55,224,213,.09);vertical-align:top}
+  th{color:var(--muted);font-weight:500}
+  .msg{font-size:11px;color:var(--muted);margin-top:4px;min-height:15px}
+  .ok{color:var(--green)} .bad{color:var(--red)} .warnc{color:var(--orange)}
+  .kpi{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px;margin-bottom:8px}
+  .kpi div{border:1px solid var(--line);border-radius:6px;padding:6px 10px}
+  .kpi b{display:block;font-family:Consolas,monospace;font-size:18px;color:var(--teal)}
+  .kpi span{font-size:11px;color:var(--muted)}
+  .shots{display:flex;gap:8px;flex-wrap:wrap}
+  .shots figure{margin:0;width:150px;font-size:10px;color:var(--muted)}
+  .shots img{width:100%;height:90px;object-fit:cover;border-radius:5px;border:1px solid var(--line);display:block;cursor:pointer}
+  .tag{padding:1px 6px;border-radius:4px;font-size:10px;border:1px solid var(--line)}
+  .tag.on{color:var(--green);border-color:rgba(119,242,168,.3)}
+  .tag.off{color:var(--muted)}
+  @media (max-width:900px){.wrap{grid-template-columns:1fr}}
+</style>
+</head>
+<body>
+<div class="top">
+  <div><h1>农事与规则</h1><span class="sub">MicroFarm · 课程扩展模块</span></div>
+  <div>
+    <a href="/dashboard">控制台</a><a href="/screen">数据大屏</a>
+    <select id="farmSel" style="width:120px;display:inline-block;margin-left:10px"></select>
+  </div>
+</div>
+<div class="wrap">
+  <section class="card" id="weatherCard">
+    <h2>天气</h2>
+    <div id="weatherBody"><span class="hint">加载中…</span></div>
+  </section>
+
+  <section class="card">
+    <h2>今日报表 <span class="hint">（统计日期可改）</span></h2>
+    <div class="row">
+      <div><label>日期</label><input type="date" id="reportDate"></div>
+      <button id="btnReport">生成</button>
+      <a id="csvLink" href="#" style="color:var(--teal);font-size:12px;align-self:center">下载 CSV</a>
+    </div>
+    <div id="reportBody"><span class="hint">加载中…</span></div>
+  </section>
+
+  <section class="card wide">
+    <h2>作物批次</h2>
+    <div class="row">
+      <div><label>批次名称 *</label><input id="cbName" placeholder="如 2026 春番茄"></div>
+      <div><label>品种</label><input id="cbVariety" placeholder="番茄 / 黄瓜…"></div>
+      <div><label>地块</label><input id="cbPlot" placeholder="A区 1号棚"></div>
+      <div><label>面积(亩)</label><input id="cbArea" type="number" step="0.1"></div>
+      <div><label>播种日期</label><input id="cbPlant" type="date"></div>
+      <div><label>预计采收</label><input id="cbHarvest" type="date"></div>
+      <div><label>状态</label><select id="cbStatus">
+        <option value="growing">生长中</option><option value="harvesting">采收中</option>
+        <option value="finished">已结束</option></select></div>
+      <button id="btnAddCrop">添加批次</button>
+    </div>
+    <div id="cropMsg" class="msg"></div>
+    <div id="cropList"></div>
+  </section>
+
+  <section class="card">
+    <h2>农事记录</h2>
+    <div class="row">
+      <div><label>类型</label><select id="recType">
+        <option>播种</option><option>施肥</option><option>打药</option><option>灌溉</option>
+        <option>修剪</option><option>采收</option><option>其他</option></select></div>
+      <div><label>关联批次</label><select id="recBatch"><option value="">（不关联）</option></select></div>
+      <div><label>内容 *</label><input id="recDetail" placeholder="如 追施复合肥 5kg/亩"></div>
+      <button id="btnAddRec">添加记录</button>
+    </div>
+    <div id="recMsg" class="msg"></div>
+    <div id="recList"></div>
+  </section>
+
+  <section class="card">
+    <h2>自动规则 <span class="hint">（命中后自动下发灌溉指令）</span></h2>
+    <div class="row">
+      <div><label>名称 *</label><input id="rName" placeholder="土壤湿度低自动灌溉"></div>
+      <div><label>传感器</label><select id="rSensor">
+        <option value="S-02">S-02 土壤湿度</option><option value="S-01">S-01 土壤温度</option>
+        <option value="S-04">S-04 空气温度</option><option value="S-05">S-05 空气湿度</option></select></div>
+      <div><label>条件</label><select id="rOp"><option value="<">低于</option><option value=">">高于</option></select></div>
+      <div><label>阈值</label><input id="rTh" type="number" step="0.1" value="30"></div>
+      <div><label>灌溉秒数</label><input id="rDur" type="number" value="300"></div>
+      <div><label>冷却秒数</label><input id="rCool" type="number" value="1800"></div>
+      <button id="btnAddRule">添加规则</button>
+    </div>
+    <div id="ruleMsg" class="msg"></div>
+    <div id="ruleList"></div>
+  </section>
+
+  <section class="card">
+    <h2>通知</h2>
+    <div id="noticeList"><span class="hint">加载中…</span></div>
+  </section>
+
+  <section class="card wide">
+    <h2>最近抓拍 <span class="hint">（定时任务每 5 分钟抓拍一次，也可点“立即抓拍”）</span>
+      <button id="btnShot" style="margin-left:auto">立即抓拍</button></h2>
+    <div id="shotList" class="shots"><span class="hint">加载中…</span></div>
+  </section>
+</div>
+<script>
+const $ = (id) => document.getElementById(id);
+const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
+  ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+let farmId = 1;
+let cropsCache = [];
+
+async function api(url, opts) {
+  const r = await fetch(url, opts);
+  if (r.status === 401) { location.href = "/login"; throw new Error("未登录"); }
+  const body = await r.json().catch(() => ({}));
+  if (!r.ok || body.code !== 0) throw new Error(body.message || ("HTTP " + r.status));
+  return body.data;
+}
+const jpost = (url, data, method = "POST") => api(url, {
+  method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data || {}),
+});
+
+async function loadFarms() {
+  try {
+    const farms = await api("/api/farms");
+    $("farmSel").innerHTML = (farms || []).map((f) =>
+      `<option value="${f.farm_id}">${esc(f.name)}</option>`).join("");
+    farmId = Number($("farmSel").value) || 1;
+  } catch (e) { /* 用默认 1 */ }
+  $("farmSel").onchange = () => { farmId = Number($("farmSel").value) || 1; loadAll(); };
+}
+
+function weatherText(code) {
+  const m = { 0: "晴", 1: "大致晴", 2: "多云", 3: "阴", 45: "雾", 48: "冻雾", 51: "小毛毛雨", 53: "毛毛雨",
+    55: "大毛毛雨", 61: "小雨", 63: "中雨", 65: "大雨", 71: "小雪", 73: "中雪", 75: "大雪",
+    80: "阵雨", 81: "强阵雨", 82: "暴雨", 95: "雷雨", 96: "雷雨伴冰雹", 99: "强雷暴" };
+  return m[code] || ("代码 " + code);
+}
+
+async function loadWeather() {
+  try {
+    const w = await api(`/api/weather?farm_id=${farmId}`);
+    if (!w.ok) {
+      const loc = w.local || {};
+      if (Object.keys(loc).length) {
+        $("weatherBody").innerHTML =
+          `<div class="kpi"><div><b>${loc.temperature_2m ?? "--"} ℃</b><span>本站气温</span></div>` +
+          `<div><b>${loc.relative_humidity_2m ?? "--"} %</b><span>本站湿度</span></div>` +
+          `<div><b>${loc.precipitation ?? "--"} mm</b><span>本站降雨</span></div></div>` +
+          `<div class="hint">外网天气接口暂不可用，暂用本站传感器最新读数显示</div>`;
+      } else {
+        $("weatherBody").innerHTML = `<span class="bad">${esc(w.error)}</span>`;
+      }
+      return;
+    }
+    const c = w.current || {};
+    const d = w.daily || {};
+    const days = (d.time || []).map((t, i) =>
+      `<tr><td>${esc(t)}</td><td>${d.temperature_2m_min[i]} ~ ${d.temperature_2m_max[i]} ℃</td>` +
+      `<td>${d.precipitation_probability_max ? d.precipitation_probability_max[i] + " %" : "-"}</td></tr>`).join("");
+    $("weatherBody").innerHTML =
+      `<div class="kpi"><div><b>${c.temperature_2m ?? "--"} ℃</b><span>气温</span></div>` +
+      `<div><b>${c.relative_humidity_2m ?? "--"} %</b><span>相对湿度</span></div>` +
+      `<div><b>${c.wind_speed_10m ?? "--"} m/s</b><span>风速</span></div>` +
+      `<div><b>${c.precipitation ?? "--"} mm</b><span>降水</span></div>` +
+      `<div><b>${weatherText(c.weather_code)}</b><span>天气</span></div></div>` +
+      `<table><tr><th>日期</th><th>气温</th><th>降水概率</th></tr>${days}</table>` +
+      `<div class="hint">数据来源：open-meteo（按园区经纬度 ${w.lat}, ${w.lon}）</div>`;
+  } catch (e) { $("weatherBody").innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+}
+
+async function loadReport() {
+  const day = $("reportDate").value || new Date().toISOString().slice(0, 10);
+  $("csvLink").href = `/api/report/daily.csv?farm_id=${farmId}&date=${day}`;
+  try {
+    const rep = await api(`/api/report/daily?farm_id=${farmId}&date=${day}`);
+    const sum = rep.summary || {};
+    const kpis = Object.entries(sum).map(([k, v]) =>
+      `<div><b>${esc(v)}</b><span>${esc(k)}</span></div>`).join("");
+    const rows = (rep.sensors || []).map((s) =>
+      `<tr><td>${esc(s.name)}</td><td>${esc(s.unit)}</td><td>${s.count}</td>` +
+      `<td>${s.avg}</td><td>${s.min}</td><td>${s.max}</td></tr>`).join("");
+    $("reportBody").innerHTML = `<div class="kpi">${kpis}</div>` +
+      `<table><tr><th>传感器</th><th>单位</th><th>条数</th><th>平均</th><th>最小</th><th>最大</th></tr>${rows}</table>`;
+  } catch (e) { $("reportBody").innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+}
+
+async function loadCrops() {
+  try {
+    const rows = await api(`/api/crops?farm_id=${farmId}`);
+    cropsCache = rows || [];
+    $("recBatch").innerHTML = `<option value="">（不关联）</option>` +
+      cropsCache.map((c) => `<option value="${c.batch_id}">${esc(c.name)}</option>`).join("");
+    $("cropList").innerHTML = cropsCache.length ? `<table>
+      <tr><th>名称</th><th>品种</th><th>地块</th><th>面积</th><th>播种</th><th>预计采收</th><th>状态</th><th></th></tr>` +
+      cropsCache.map((c) => `<tr><td>${esc(c.name)}</td><td>${esc(c.variety || "-")}</td>` +
+        `<td>${esc(c.plot || "-")}</td><td>${c.area ?? "-"}</td><td>${esc(c.planted_on || "-")}</td>` +
+        `<td>${esc(c.expected_harvest || "-")}</td><td>${esc(c.status)}</td>` +
+        `<td><button class="danger" data-delcrop="${c.batch_id}">删</button></td></tr>`).join("") + `</table>`
+      : `<span class="hint">还没有批次</span>`;
+    $("cropList").querySelectorAll("[data-delcrop]").forEach((b) => b.onclick = async () => {
+      if (!confirm("删除该批次？")) return;
+      try { await api(`/api/crops/${b.dataset.delcrop}`, { method: "DELETE" }); loadCrops(); }
+      catch (e) { $("cropMsg").textContent = e.message; $("cropMsg").className = "msg bad"; }
+    });
+  } catch (e) { $("cropMsg").textContent = e.message; $("cropMsg").className = "msg bad"; }
+}
+
+async function loadRecords() {
+  try {
+    const rows = await api(`/api/records?farm_id=${farmId}`);
+    $("recList").innerHTML = rows.length ? `<table><tr><th>时间</th><th>类型</th><th>批次</th><th>内容</th><th>操作人</th></tr>` +
+      rows.map((r) => `<tr><td>${esc(r.recorded_at)}</td><td>${esc(r.record_type)}</td>` +
+        `<td>${esc(r.batch_name || "-")}</td><td>${esc(r.detail || "")}</td>` +
+        `<td>${esc(r.operator_name || "-")}</td></tr>`).join("") + `</table>`
+      : `<span class="hint">还没有农事记录</span>`;
+  } catch (e) { $("recMsg").textContent = e.message; $("recMsg").className = "msg bad"; }
+}
+
+async function loadRules() {
+  try {
+    const rows = await api(`/api/rules?farm_id=${farmId}`);
+    $("ruleList").innerHTML = rows.length ? `<table><tr><th>名称</th><th>条件</th><th>灌溉</th><th>冷却</th><th>最近触发</th><th>状态</th><th></th></tr>` +
+      rows.map((r) => `<tr><td>${esc(r.name)}</td><td>${esc(r.sensor_code)} ${esc(r.op)} ${r.threshold}</td>` +
+        `<td>${r.duration_sec}s</td><td>${r.cooldown_sec}s</td><td>${esc(r.last_fired_at || "-")}</td>` +
+        `<td><span class="tag ${r.enabled ? "on" : "off"}">${r.enabled ? "启用" : "停用"}</span></td>` +
+        `<td><button data-togglerule="${r.rule_id}" data-en="${r.enabled ? 0 : 1}">${r.enabled ? "停用" : "启用"}</button> ` +
+        `<button class="danger" data-delrule="${r.rule_id}">删</button></td></tr>`).join("") + `</table>`
+      : `<span class="hint">还没有规则</span>`;
+    $("ruleList").querySelectorAll("[data-togglerule]").forEach((b) => b.onclick = async () => {
+      try { await jpost(`/api/rules/${b.dataset.togglerule}`, { enabled: Number(b.dataset.en) }, "PUT"); loadRules(); }
+      catch (e) { $("ruleMsg").textContent = e.message; $("ruleMsg").className = "msg bad"; }
+    });
+    $("ruleList").querySelectorAll("[data-delrule]").forEach((b) => b.onclick = async () => {
+      if (!confirm("删除该规则？")) return;
+      try { await api(`/api/rules/${b.dataset.delrule}`, { method: "DELETE" }); loadRules(); }
+      catch (e) { $("ruleMsg").textContent = e.message; $("ruleMsg").className = "msg bad"; }
+    });
+  } catch (e) { $("ruleMsg").textContent = e.message; $("ruleMsg").className = "msg bad"; }
+}
+
+async function loadNotices() {
+  try {
+    const rows = await api(`/api/notifications?farm_id=${farmId}`);
+    $("noticeList").innerHTML = rows.length ? `<table><tr><th>时间</th><th>标题</th><th>内容</th><th></th></tr>` +
+      rows.map((n) => `<tr><td>${esc(n.created_at)}</td><td>${esc(n.title)}</td>` +
+        `<td class="${n.level === "warn" ? "warnc" : ""}">${esc(n.body || "")}</td>` +
+        `<td>${n.read_at ? "已读" : `<button data-read="${n.notice_id}">标为已读</button>`}</td></tr>`).join("") + `</table>`
+      : `<span class="hint">暂无通知</span>`;
+    $("noticeList").querySelectorAll("[data-read]").forEach((b) => b.onclick = async () => {
+      try { await jpost(`/api/notifications/${b.dataset.read}/read`, {}); loadNotices(); } catch (e) {}
+    });
+  } catch (e) { $("noticeList").innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+}
+
+async function loadShots() {
+  try {
+    const rows = await api("/api/video-records");
+    const list = (rows || []).slice(0, 8);
+    $("shotList").innerHTML = list.length ? list.map((r) =>
+      `<figure><img src="${esc(r.image_url)}" onclick="window.open('${esc(r.image_url)}')">` +
+      `<figcaption>${esc(r.camera_name || ("CAM-" + r.camera_id))} · ${esc(r.start_time || "")}</figcaption></figure>`).join("")
+      : `<span class="hint">还没有抓拍</span>`;
+  } catch (e) { $("shotList").innerHTML = `<span class="hint">${esc(e.message)}</span>`; }
+}
+
+async function loadAll() {
+  await Promise.all([loadWeather(), loadReport(), loadCrops(), loadRecords(), loadRules(), loadNotices(), loadShots()]);
+}
+
+// ---------- 事件绑定 ----------
+$("btnReport").onclick = loadReport;
+$("btnAddCrop").onclick = async () => {
+  try {
+    await jpost("/api/crops", {
+      farm_id: farmId, name: $("cbName").value, variety: $("cbVariety").value, plot: $("cbPlot").value,
+      area: $("cbArea").value, planted_on: $("cbPlant").value, expected_harvest: $("cbHarvest").value,
+      status: $("cbStatus").value,
+    });
+    $("cropMsg").textContent = "已添加"; $("cropMsg").className = "msg ok";
+    $("cbName").value = "";
+    loadCrops();
+  } catch (e) { $("cropMsg").textContent = e.message; $("cropMsg").className = "msg bad"; }
+};
+$("btnAddRec").onclick = async () => {
+  try {
+    await jpost("/api/records", {
+      farm_id: farmId, record_type: $("recType").value, batch_id: $("recBatch").value || null,
+      detail: $("recDetail").value,
+    });
+    $("recMsg").textContent = "已添加"; $("recMsg").className = "msg ok";
+    $("recDetail").value = "";
+    loadRecords();
+  } catch (e) { $("recMsg").textContent = e.message; $("recMsg").className = "msg bad"; }
+};
+$("btnAddRule").onclick = async () => {
+  try {
+    await jpost("/api/rules", {
+      farm_id: farmId, name: $("rName").value, sensor_code: $("rSensor").value, op: $("rOp").value,
+      threshold: $("rTh").value, duration_sec: $("rDur").value, cooldown_sec: $("rCool").value,
+    });
+    $("ruleMsg").textContent = "已添加"; $("ruleMsg").className = "msg ok";
+    $("rName").value = "";
+    loadRules();
+  } catch (e) { $("ruleMsg").textContent = e.message; $("ruleMsg").className = "msg bad"; }
+};
+$("btnShot").onclick = async () => {
+  $("shotList").innerHTML = `<span class="hint">抓拍中…</span>`;
+  try { await jpost("/api/snapshots/now", {}); loadShots(); }
+  catch (e) { $("shotList").innerHTML = `<span class="bad">${esc(e.message)}</span>`; }
+};
+
+// 初始化
+$("reportDate").value = new Date().toISOString().slice(0, 10);
+loadFarms().then(loadAll);
+</script>
+</body>
+</html>
