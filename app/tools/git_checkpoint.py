@@ -188,6 +188,30 @@ def release_lock() -> None:
         pass
 
 
+def push_pending() -> int:
+    fetch = git("fetch", "origin", "main", check=False, timeout=120)
+    if fetch.returncode != 0:
+        log("fetch 失败，仍会尝试 push；下一次继续重试")
+
+    ahead = git("rev-list", "--count", "origin/main..HEAD", check=False)
+    ahead_count = int(decode(ahead.stdout).strip() or "0") if ahead.returncode == 0 else 1
+    if ahead_count == 0:
+        log("远程没有待推送的本地提交")
+        return 0
+
+    push = git("push", "origin", "HEAD:main", check=False, timeout=240)
+    if push.returncode == 0:
+        log(f"已推送 {ahead_count} 个本地提交到 GitHub origin/main")
+        return 0
+
+    output = command_output(push)[-2000:]
+    if "non-fast-forward" in output or "fetch first" in output or "rejected" in output:
+        log("远程 main 有新提交，普通推送被拒绝；未强推、未自动变基，保留本地提交，等待下一次或人工处理")
+    else:
+        log(f"推送失败，本地提交已保留：{output}")
+    return 1
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description="安全的 Git 夜间自动检查点")
     parser.add_argument("--until", help="本次自动提交窗口截止时间，ISO 8601 格式")
@@ -207,7 +231,6 @@ def main() -> int:
     if not acquire_lock():
         return 0
 
-    committed = False
     try:
         branch = git_lines("rev-parse", "--abbrev-ref", "HEAD")[0]
         if branch != "main":
@@ -221,7 +244,7 @@ def main() -> int:
         candidates = sorted(tracked | untracked | staged)
         if not candidates:
             log("没有需要提交的代码改动")
-            return 0
+            return push_pending()
 
         safe: list[str] = []
         blocked: list[tuple[str, str]] = []
@@ -242,7 +265,7 @@ def main() -> int:
             log(f"跳过 {path}：{reason}")
         if not safe:
             log("没有可安全提交的文件；保留工作区原样")
-            return 0
+            return push_pending()
 
         if args.dry_run:
             for path in safe:
@@ -266,32 +289,11 @@ def main() -> int:
         elif staged_check.returncode == 1:
             message = f"chore(checkpoint): 夜间自动保存 {now:%Y-%m-%d %H:%M}"
             git("commit", "-m", message, "--", *safe)
-            committed = True
             log(f"本地提交完成：{message}")
         else:
             raise RuntimeError("无法比较暂存区")
 
-        fetch = git("fetch", "origin", "main", check=False, timeout=120)
-        if fetch.returncode != 0:
-            log("fetch 失败，稍后仍会尝试 push；下一次会重试")
-
-        ahead = git("rev-list", "--count", "origin/main..HEAD", check=False)
-        ahead_count = int(decode(ahead.stdout).strip() or "0") if ahead.returncode == 0 else 1
-        if not committed and ahead_count == 0:
-            log("远程没有待推送的本地提交")
-            return 0
-
-        push = git("push", "origin", "HEAD:main", check=False, timeout=240)
-        if push.returncode == 0:
-            log("已推送到 GitHub origin/main")
-            return 0
-
-        output = decode(push.stdout)[-2000:]
-        if "non-fast-forward" in output or "fetch first" in output or "rejected" in output:
-            log("远程 main 有新提交，普通推送被拒绝；未强推、未自动变基，保留本地提交，等待下一次或人工处理")
-        else:
-            log(f"推送失败，本地提交已保留：{output}")
-        return 1
+        return push_pending()
     except Exception as exc:
         log(f"检查点异常：{str(exc)[:2000]}")
         return 1
