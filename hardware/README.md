@@ -1,10 +1,17 @@
 # 硬件端说明（ESP32-S3）
 
-本目录包含两部分代码：
+本目录存放微农云智项目的 ESP32-S3 MicroPython 固件：
 
-| 目录 | 作用 | 运行方式 |
+```text
+hardware/
+├── sensor/main.py     # 传感器节点固件
+├── camera/main.py     # 摄像头节点固件
+└── README.md          # 接线、烧录与接口说明
+```
+
+| 文件 | 作用 | 运行方式 |
 |---|---|---|
-| `main.py` | 传感器节点：DHT11、土壤湿度、光照、继电器、断网缓存、指令轮询 | Thonny 上传到传感器板运行 |
+| `sensor/main.py` | 传感器节点：DHT11、土壤湿度、光照、继电器、断网缓存、指令轮询 | Thonny 上传到传感器板运行 |
 | `camera/main.py` | 摄像头节点：OV2640 + ST7789 图传，提供 `/stream` 与 `/capture` | Thonny 上传到摄像头板运行 |
 
 > 摄像头代码里的 `cam.stream()` 是阻塞式 HTTP 图传服务，不能和传感器采集循环跑在同一块板子上。
@@ -39,7 +46,7 @@
 
 ## 2. 传感器节点配置与烧录
 
-修改 `main.py` 顶部：
+修改 `sensor/main.py` 顶部：
 
 ```python
 WIFI_SSID = "手机热点名称"        # 仅支持 2.4G
@@ -55,7 +62,7 @@ FARM_ID = 2
 步骤：
 
 1. 电脑先启动平台：`cd app && python app.py`；
-2. 用 Thonny 打开 `hardware/main.py`，保存到 ESP32-S3 根目录并运行；
+2. 用 Thonny 打开 `hardware/sensor/main.py`，保存到 ESP32-S3 根目录并运行；
 3. 串口看到 `[WiFi] 已连接` 和 `[上报] seq=... inserted=...` 即成功；
 4. 平台“设备管理”中 N-01 变为在线，大屏开始出现真实数据；
 5. 平台“灌溉控制”下发启动指令后，节点在 8 秒内轮询到指令并吸合继电器。

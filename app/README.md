@@ -81,7 +81,7 @@ python migrate_sqlite_to_sqlserver.py
 
 平台接入步骤：
 
-1. 给摄像头板烧录 `hardware/camera/main.py`（先改 WiFi 名称和密码）；
+1. 给摄像头板烧录仓库根目录 `hardware/camera/main.py`（先改 WiFi 名称和密码）；
 2. 从 LCD 或串口记下 IP，例如 `10.201.252.185`；
 3. 登录平台 → 视频监控 → 在“选择已有摄像头”里选原来的摄像头（或新建）；
 4. 地址栏只填 IP 即可，平台会自动补全为 `http://IP:81/stream`；也可以直接填完整地址；
@@ -117,13 +117,10 @@ app/
 │   └── video1.svg ~ video4.svg
 ├── tests/
 │   └── test_app.py      # 35 个 pytest 用例（使用 MicroFarmTest 测试库）
-├── hardware/
-│   ├── main.py          # ESP32-S3 传感器节点
-│   ├── README.md        # 接线、烧录、接口说明
-│   └── camera/
-│       └── main.py      # ESP32-S3 OV2640 图传
 ├── uploads/             # 病虫害图片与摄像头抓拍
 └── README.md
+
+仓库根目录 hardware/ 存放 ESP32-S3 传感器节点与摄像头节点固件，见 hardware/README.md。
 ```
 
 ## 5. 运行测试
@@ -176,4 +173,4 @@ python -m pytest -q
 - 灌溉指令使用 `nonce` 唯一约束防重放；网关离线或心跳超过 90 秒时拒绝下发。
 - 摄像头流由 Flask 同源代理，前端不直接跨域访问 ESP32，便于统一处理在线状态和未连接封面。
 - 演示库闲置超过 10 分钟后会自动补齐最近 1 小时演示数据；真实硬件心跳在线时不会覆盖。
-- ESP32-S3 硬件代码在 `hardware/`，需用 Thonny 单独烧录；传感器节点与摄像头节点建议分两块板。
+- ESP32-S3 硬件代码在仓库根目录 `hardware/`，需用 Thonny 单独烧录；传感器节点与摄像头节点建议分两块板。

@@ -1,6 +1,7 @@
 # 仅跟踪仓库需要的顶层目录，其余本地课程资料全部忽略
 /*
 !/app/
+!/hardware/
 !/simulator/
 !/docs/
 !/README.md

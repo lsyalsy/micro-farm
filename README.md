@@ -32,9 +32,12 @@ micro-farm/
 │   ├── templates/            # login.html / dashboard.html / screen.html
 │   ├── static/               # 前端样式、脚本与静态资源
 │   ├── tests/                # pytest 用例
-│   ├── hardware/             # ESP32-S3 传感器固件与摄像头固件
 │   ├── tools/                # 电脑端模拟器、摄像头中转、frp 配置模板
 │   └── deploy/               # systemd 与 nginx 部署配置模板
+├── hardware/                 # ESP32-S3 硬件固件
+│   ├── sensor/main.py        # 传感器节点（DHT11、土壤湿度、光照、继电器）
+│   ├── camera/main.py        # 摄像头节点（OV2640 + ST7789 图传）
+│   └── README.md             # 接线、烧录与接口说明
 ├── simulator/                # 电脑端本地模拟软件（模拟器 + 本地视频服务 + 启动脚本）
 └── docs/                     # 项目答辩、测试与总结汇报文档
 ```
@@ -99,8 +102,9 @@ python -m pytest -q
 
 ## 硬件与本地模拟
 
-- **ESP32 传感器节点**：`app/hardware/main.py`，接线与烧录说明见 `app/hardware/README.md`
-- **ESP32 摄像头节点**：`app/hardware/camera/main.py`，默认提供 `http://<IP>:81/stream` 与 `http://<IP>/capture`
+- **ESP32 传感器节点**：`hardware/sensor/main.py`（DHT11、土壤湿度、光照、继电器、断网缓存、灌溉指令轮询）
+- **ESP32 摄像头节点**：`hardware/camera/main.py`（OV2640 + ST7789，默认提供 `http://<IP>:81/stream` 与 `http://<IP>/capture`）
+- **接线与烧录说明**：`hardware/README.md`，烧录前先修改文件顶部的 WiFi 账号密码与 `SERVER_URL`
 - **电脑端模拟器**：`simulator/` 目录下的启动脚本可同时启动模拟器面板（`http://127.0.0.1:8300`）与本地视频摄像头服务（`http://127.0.0.1:8200`）；通过环境变量 `SERVER_URL` 指定平台地址，默认 `http://127.0.0.1:5001`
 - **frp 内网穿透**：仓库只提供 `*.toml.example` 模板，使用前复制为 `frpc.toml` / `frps.toml` 并填写自己的服务器地址与 token
 
