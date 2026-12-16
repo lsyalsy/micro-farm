@@ -1,8 +1,9 @@
 @echo off
 chcp 65001 >nul
 cd /d "%~dp0"
-if not defined PY set "PY=python"
-if not defined SERVER_URL set "SERVER_URL=http://127.0.0.1:5001"
+set "PY=D:\SoftWare\Anaconda\anaconda\envs\trae_env\python.exe"
+if not exist "%PY%" set "PY=python"
+if not defined SERVER_URL set "SERVER_URL=http://8.210.39.250"
 echo ============================================================
 echo  Computer微农园 本地模拟器（含模拟器面板 + 本地视频摄像头）
 echo  面板地址: http://127.0.0.1:8300
