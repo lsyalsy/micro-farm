@@ -293,8 +293,8 @@ def test_screen_merges_farms_with_sensor_priority(app, client):
             "period_min, status, node_id) VALUES ('S-SENSOR-T', 'air_temperature', '℃', -10, 50, 5, 1, ?)",
             (node_id,))
         con.execute(
-            "INSERT INTO camera (farm_id, name, stream_url, resolution, status) "
-            "VALUES (?, '合并测试上传摄像头', '', 'TEST', 0)", (farm_id,))
+            "INSERT INTO camera (farm_id, name, stream_url, resolution, status, source_type) "
+            "VALUES (?, '合并测试上传摄像头', '', 'TEST', 0, 'upload')", (farm_id,))
         con.execute(
             "INSERT INTO camera (farm_id, name, stream_url, resolution, status) "
             "VALUES (?, '合并测试流摄像头', 'http://127.0.0.1:9/stream', 'TEST', 0)", (farm_id,))
