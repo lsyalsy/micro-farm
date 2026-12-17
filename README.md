@@ -189,3 +189,7 @@ cd app
 - 遥测接口按 `reading_uid = node_sn:sensor_code:ts` 去重，模拟网关断点续传；固件不再携带本地时间戳，由服务器统一写入当前时间
 - 灌溉指令使用 `nonce` 唯一约束防重放，网关离线或心跳超过 90 秒时拒绝下发
 - 摄像头服务仅监听本机，云端通过 frp 隧道本机回环访问，不直接在公网暴露摄像头端口
+
+## License
+
+本项目采用 [MIT License](LICENSE) 开源协议，Copyright (c) 2026 lsyalsy。
