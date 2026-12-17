@@ -383,7 +383,7 @@
   <h2 class="sec-title">执行器 <span class="hint">自动 = 跟随平台“灌溉控制”下发的指令；手动开/关 = 本面板强制继电器状态</span></h2>
   <div id="actuatorGrid" class="grid"></div>
 
-  <h2 class="sec-title">摄像头 <span class="hint">列表与在线状态每 10 秒从平台 /api/cameras 同步</span></h2>
+  <h2 class="sec-title">摄像头 <span class="hint">统一列表与在线状态每 10 秒从平台 /api/cameras 同步</span></h2>
   <div id="cameraGrid" class="grid"></div>
 
   <h2 class="sec-title">事件时间线 <span class="hint">最近的操作与越界/恢复记录</span></h2>
@@ -504,7 +504,7 @@
     </section>
     <div class="sv-center">
       <section class="sv-panel">
-        <header>微农园视频监控 · 4 路接入 <span class="muted" id="svCamInfo">http://127.0.0.1:5001</span></header>
+        <header>视频监控 · <span id="svCamCount">0</span> 路接入 <span class="muted" id="svCamInfo">http://127.0.0.1:5001</span></header>
         <div class="sv-camgrid" id="svCams"></div>
       </section>
       <section class="sv-panel">
@@ -579,7 +579,7 @@ const BADGE = { auto: "自动", fixed: "固定", formula: "公式", script: "脚
 
 function render() {
   if (!data) return;
-  $("srv").textContent = data.url + " · Farm " + data.farm_id;
+  $("srv").textContent = data.url + " · 统一展示";
   const pill = $("connPill");
   if (data.connected === true) { pill.textContent = "上报正常"; pill.className = "pill ok"; }
   else if (data.connected === false) { pill.textContent = "上报失败"; pill.className = "pill bad"; }
@@ -1257,10 +1257,13 @@ function renderCameras() {
   grid.innerHTML = cams.map((cam) => {
     const id = cam.camera_id;
     const online = cam.online === true || cam.status === 1;
-    const configured = cam.configured !== false && !!cam.full_stream;
+    const isFrame = !cam.full_stream && !!cam.full_frame;
+    const mediaUrl = cam.full_stream || cam.full_frame || "";
+    const configured = cam.configured !== false && !!mediaUrl;
     const stateText = online ? "在线" : (configured ? "离线" : "未接入");
     const stateCls = online ? "ok" : (configured ? "bad" : "");
     const opened = previewOpen.has(id);
+    const previewSrc = isFrame && mediaUrl ? `${mediaUrl}?t=${Date.now()}` : mediaUrl;
     return `<section class="node-card">
       <div class="node-head"><h2>${esc(cam.name || ("摄像头 " + id))}</h2><span>CAM-${id}</span></div>
       <div class="hw-body">
@@ -1272,11 +1275,11 @@ function renderCameras() {
           ${configured
             ? `<button type="button" data-cam-preview="${id}">${opened ? "关闭预览" : "显示预览"}</button>`
             : `<span class="hint">未配置视频流</span>`}
-          ${cam.full_stream
-            ? `<a href="${esc(cam.full_stream)}" target="_blank" rel="noopener">打开视频流</a>` : ""}
+          ${configured
+            ? `<a href="${esc(mediaUrl)}" target="_blank" rel="noopener">${isFrame ? "打开最新画面" : "打开视频流"}</a>` : ""}
         </div>
         <div class="camera-preview ${opened ? "show" : ""}" data-cam-box="${id}">
-          <img data-cam-img="${id}" ${opened && cam.full_stream ? `src="${esc(cam.full_stream)}"` : ""} alt="${esc(cam.name || "")}">
+          <img data-cam-img="${id}" ${opened && previewSrc ? `src="${esc(previewSrc)}"` : ""} alt="${esc(cam.name || "")}">
         </div>
       </div>
     </section>`;
@@ -1287,14 +1290,16 @@ function renderCameras() {
       const box = grid.querySelector(`[data-cam-box="${id}"]`);
       const img = grid.querySelector(`[data-cam-img="${id}"]`);
       const cam = cams.find((c) => c.camera_id === id);
+      const isFrame = !cam?.full_stream && !!cam?.full_frame;
+      const mediaUrl = cam?.full_stream || cam?.full_frame || "";
       if (previewOpen.has(id)) {
         previewOpen.delete(id);
         box.classList.remove("show");
         img.removeAttribute("src");
         btn.textContent = "显示预览";
-      } else if (cam?.full_stream) {
+      } else if (mediaUrl) {
         previewOpen.add(id);
-        img.src = cam.full_stream;
+        img.src = isFrame ? `${mediaUrl}?t=${Date.now()}` : mediaUrl;
         box.classList.add("show");
         btn.textContent = "关闭预览";
       }
@@ -1450,10 +1455,15 @@ async function refresh() {
 /* ================= 大屏视图 ================= */
 let screenOpen = false;
 let svNodeTimer = null;
-const SV_CAMS = [
-  { id: 1, name: "微农园全景" }, { id: 2, name: "A区种植区" },
-  { id: 3, name: "B区种植区" }, { id: 4, name: "温室育苗区" },
-];
+function svCamsList() {
+  return (data && data.cameras) || [];
+}
+function svCamMedia(cam) {
+  if (cam.full_stream) return { url: cam.full_stream, frame: false };
+  if (cam.full_frame) return { url: cam.full_frame, frame: true };
+  return { url: "", frame: false };
+}
+let svCamsKey = "";
 const SV_ICON = { "S-01": "土温", "S-02": "土湿", "S-03": "pH", "S-04": "气温", "S-05": "气湿",
   "S-06": "光照", "S-07": "风速", "S-08": "风向", "S-09": "EC", "S-10": "氮",
   "S-11": "磷", "S-12": "钾", "S-13": "降雨", "S-14": "时雨" };
@@ -1503,7 +1513,6 @@ function renderSvSummary() {
   const bad = (data.sensors || []).filter((sp) => svStatusOf(sp) === "bad").length;
   const nodes = (data.nodes || []).length;
   const online = data.connected === true ? nodes : 0;
-  const camCount = SV_CAMS.length;
   const items = [
     { ico: "℃", lab: "空气温度", num: t && t.value != null ? Number(t.value).toFixed(1) : "--", unit: "℃", cls: "" },
     { ico: "%", lab: "空气湿度", num: h && h.value != null ? Number(h.value).toFixed(1) : "--", unit: "%", cls: "" },
@@ -1530,19 +1539,34 @@ function svMarkCam(div) {
 function renderSvCams() {
   const box = $("svCams");
   if (!box) return;
-  if (box.childElementCount !== SV_CAMS.length) {
-    box.innerHTML = SV_CAMS.map((c) =>
-      `<div class="sv-cam" data-cam="${c.id}">` +
-      `<img alt="${esc(c.name)}" data-src="${esc(svPlatformBase())}/api/cameras/${c.id}/stream">` +
-      `<span class="stat">连接中</span><span class="tag">${esc(c.name)}</span></div>`
-    ).join("");
+  const cams = svCamsList();
+  $("svCamCount").textContent = String(cams.length);
+  const key = cams.map((c) => `${c.camera_id}:${svCamMedia(c).url}:${svCamMedia(c).frame ? "f" : "s"}:${c.name}`).join("|");
+  if (key !== svCamsKey) {
+    svCamsKey = key;
+    box.innerHTML = cams.map((c) => {
+      const media = svCamMedia(c);
+      return `<div class="sv-cam" data-cam="${c.camera_id}">` +
+        `<img alt="${esc(c.name || ("摄像头 " + c.camera_id))}" data-src="${esc(media.url)}" data-frame="${media.frame ? "1" : "0"}">` +
+        `<span class="stat">连接中</span><span class="tag">${esc(c.name || ("摄像头 " + c.camera_id))}</span></div>`;
+    }).join("");
     box.querySelectorAll(".sv-cam").forEach((div) => {
       const img = div.querySelector("img");
       img.addEventListener("load", () => svMarkCam(div));
       img.addEventListener("error", () => svMarkCam(div));
-      img.src = img.dataset.src;
+      if (img.dataset.src) img.src = img.dataset.src + (img.dataset.frame === "1" ? `?t=${Date.now()}` : "");
     });
   }
+  // 上传型摄像头按最新帧定时刷新，直播流自动保持长连接
+  box.querySelectorAll(".sv-cam").forEach((div) => {
+    const img = div.querySelector("img");
+    if (!img || img.dataset.frame !== "1" || !img.dataset.src) return;
+    const last = Number(img.dataset.ts || 0);
+    if (Date.now() - last >= 5000) {
+      img.dataset.ts = String(Date.now());
+      img.src = img.dataset.src + `?t=${Date.now()}`;
+    }
+  });
 }
 
 function drawSvTrend() {

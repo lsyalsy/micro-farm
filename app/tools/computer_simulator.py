@@ -454,9 +454,11 @@ class SimState:
         camera_items = []
         for cam in cameras:
             stream = cam.get("stream")
+            frame_url = cam.get("frame_url")
             camera_items.append({
                 **cam,
                 "full_stream": self.url.rstrip("/") + stream if stream else None,
+                "full_frame": self.url.rstrip("/") + frame_url if frame_url else None,
                 "full_snapshot": self.url.rstrip("/") + cam["snapshot"] if cam.get("snapshot") else None,
             })
         return {
@@ -585,9 +587,9 @@ def poll_commands(state: SimState):
 
 
 def refresh_cameras(state: SimState) -> None:
-    """从平台 /api/cameras 拉取 Farm 1 摄像头真实列表与在线状态。"""
+    """从平台 /api/cameras 拉取统一摄像头列表与在线状态（不区分农园）。"""
     state.cameras_fetched_at = time.time()
-    payload = get_json(state, f"/api/cameras?farm_id={FARM_ID}")
+    payload = get_json(state, "/api/cameras")
     with state.lock:
         if payload is not None:
             state.cameras = payload.get("data") or []

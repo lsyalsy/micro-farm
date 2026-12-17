@@ -156,6 +156,49 @@ async def ingest(request: web.Request) -> web.Response:
     return web.json_response({"code": 0, "frames": count, "sequence": state.sequence})
 
 
+async def push_stream(request: web.Request) -> web.StreamResponse:
+    """单连接有序推流：请求体是连续的 [4字节长度+JPEG]，无需逐批等响应。"""
+    camera_id = int(request.match_info["camera_id"])
+    if not authorized(request, camera_id):
+        return web.json_response({"code": 40103, "message": "Token 无效"}, status=401)
+    state = state_for(camera_id)
+    reader = request.content
+    count = 0
+    latest = b""
+    try:
+        while True:
+            try:
+                header = await reader.readexactly(4)
+            except asyncio.IncompleteReadError:
+                break
+            length = int.from_bytes(header, "big")
+            if length < 16 or length > MAX_FRAME:
+                return web.json_response({"code": 42201, "message": "帧长度无效"}, status=422)
+            try:
+                frame = await reader.readexactly(length)
+            except asyncio.IncompleteReadError:
+                break
+            if not frame.startswith(b"\xff\xd8\xff"):
+                return web.json_response({"code": 42201, "message": "不是 JPEG"}, status=422)
+            await state.publish(frame)
+            count += 1
+            latest = frame
+            now = time.time()
+            if now - state.last_disk_at >= 5:
+                state.last_disk_at = now
+                try:
+                    UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
+                    path = UPLOAD_DIR / f"camera_{camera_id}_latest.jpg"
+                    tmp = path.with_suffix(f".{os.getpid()}.tmp")
+                    await asyncio.to_thread(tmp.write_bytes, frame)
+                    await asyncio.to_thread(os.replace, tmp, path)
+                except OSError:
+                    pass
+    except (ConnectionResetError, BrokenPipeError, asyncio.CancelledError):
+        pass
+    return web.json_response({"code": 0, "frames": count, "sequence": state.sequence})
+
+
 BOUNDARY = "microfarmlive"
 
 
@@ -227,6 +270,7 @@ async def latest(request: web.Request) -> web.Response:
 def main() -> None:
     app = web.Application(client_max_size=MAX_BATCH + 1024)
     app.router.add_post("/ingest/{camera_id}", ingest)
+    app.router.add_post("/push/{camera_id}", push_stream)
     app.router.add_get("/stream/{camera_id}", stream)
     app.router.add_get("/latest/{camera_id}", latest)
     app.router.add_get("/status", status)

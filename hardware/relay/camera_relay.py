@@ -38,7 +38,8 @@ class RelayConfig:
     fps_limit: float = 0.0          # 0 = 不限制；25 表示最多约 25 帧/秒
     jpeg_quality: int = 0           # 保留字段：当前透传 JPEG，不重新编码
     batch_frames: int = 1           # 低帧率源建议 1；25fps 源可设 10~20
-    upload_workers: int = 3         # 并行 HTTP 连接，抵消跨境 RTT；每路独立
+    upload_workers: int = 3         # 批量模式的并行 HTTP 连接数
+    push_mode: str = "batch"        # batch=批量请求响应；stream=单连接有序分块
     enabled: bool = True
 
 
@@ -277,12 +278,76 @@ class CameraRelay(threading.Thread):
             if batch and (len(batch) >= batch_max_frames or time.time() - batch_started >= batch_max_wait):
                 flush_batch()
 
+    def send_ordered_stream(self) -> None:
+        """一条 TCP 连接按采集顺序连续写帧，不等待每批响应，避免跨境 RTT 造成卡顿。"""
+        parsed = urlsplit(self.server_base)
+        host = parsed.hostname or ""
+        port = parsed.port or 80
+        path = f"/live/push/{self.config.camera_id}"
+        queue = self.worker_queues[0]
+        min_interval = 1.0 / self.config.fps_limit if self.config.fps_limit > 0 else 0
+        last_sent = 0.0
+        conn = None
+        while not self.stop_event.is_set():
+            try:
+                if conn is None:
+                    # 发送阻塞最多 6 秒后重连，避免热点抖动时永久卡住。
+                    conn = http.client.HTTPConnection(host, port, timeout=6)
+                    conn.connect()
+                    try:
+                        conn.sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    except OSError:
+                        pass
+                    conn.putrequest("POST", path)
+                    conn.putheader("Authorization", f"Bearer {self.config.token}")
+                    conn.putheader("Content-Type", "application/octet-stream")
+                    conn.putheader("Transfer-Encoding", "chunked")
+                    conn.putheader("Connection", "keep-alive")
+                    conn.endheaders()
+                    self.connected = True
+                    self.last_error = ""
+                    self.log("有序直播连接已建立")
+                frame = queue.get(timeout=0.2)
+                if frame is None:
+                    continue
+                if min_interval:
+                    wait = min_interval - (time.time() - last_sent)
+                    if wait > 0:
+                        time.sleep(wait)
+                payload = len(frame).to_bytes(4, "big") + frame
+                # HTTP chunk 只是传输封装；内部仍是 4 字节长度 + JPEG。
+                conn.send(f"{len(payload):x}\r\n".encode("ascii") + payload + b"\r\n")
+                self.frames_sent += 1
+                self.bytes_sent += len(frame)
+                last_sent = time.time()
+                if self.frames_sent == 1:
+                    self.log(f"首帧已发送：{len(frame)} 字节")
+                elif self.frames_sent % 500 == 0:
+                    self.log(f"已有序发送 {self.frames_sent} 帧，丢弃 {self.dropped_frames} 帧")
+            except Exception as exc:
+                self.connected = False
+                self.last_error = repr(exc)
+                self.log(f"有序推流断开：{exc}；1 秒后重连")
+                if conn is not None:
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
+                    conn = None
+                self.stop_event.wait(1)
+
     def run(self) -> None:
-        for index in range(self.config.upload_workers):
+        if self.config.push_mode.lower() == "stream":
             sender = threading.Thread(
-                target=self.send_loop, args=(index,),
-                name=f"send-{self.config.camera_id}-{index + 1}", daemon=True)
+                target=self.send_ordered_stream,
+                name=f"ordered-{self.config.camera_id}", daemon=True)
             sender.start()
+        else:
+            for index in range(self.config.upload_workers):
+                sender = threading.Thread(
+                    target=self.send_loop, args=(index,),
+                    name=f"send-{self.config.camera_id}-{index + 1}", daemon=True)
+                sender.start()
         self.capture_loop()
 
 
@@ -300,6 +365,7 @@ def load_config(path: Path) -> tuple[str, list[RelayConfig]]:
             jpeg_quality=int(item.get("jpeg_quality", 0) or 0),
             batch_frames=int(item.get("batch_frames", 1) or 1),
             upload_workers=max(1, int(item.get("upload_workers", 3) or 3)),
+            push_mode=str(item.get("push_mode", "batch") or "batch"),
             enabled=bool(item.get("enabled", True)),
         )
         if cfg.enabled:

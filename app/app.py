@@ -977,15 +977,29 @@ def camera_frame_fresh(camera: dbx.Row) -> bool:
     return -300 <= age <= float(current_app.config["CAMERA_UPLOAD_FRESH_SECONDS"])
 
 
+_async_status_cache: dict[str, object] = {"at": 0.0, "data": {}}
+
+
 def async_live_statuses() -> dict[int, dict]:
-    """读取独立直播服务状态；失败时返回空字典并回退到旧帧经纪。"""
+    """读取独立直播状态；短暂缓存并容忍一次查询抖动，避免大屏误断视频。"""
     if os.environ.get("ENABLE_ASYNC_LIVE_STATUS", "1") == "0":
         return {}
+    now = time.time()
+    cached_at = float(_async_status_cache.get("at") or 0)
+    cached = _async_status_cache.get("data") or {}
+    if now - cached_at < 2.0:
+        return cached
     try:
-        with urllib.request.urlopen("http://127.0.0.1:8101/status", timeout=0.2) as resp:
+        with urllib.request.urlopen("http://127.0.0.1:8101/status", timeout=1.0) as resp:
             payload = json.loads(resp.read().decode("utf-8"))
-        return {int(item["camera_id"]): item for item in payload.get("data", [])}
+        result = {int(item["camera_id"]): item for item in payload.get("data", [])}
+        _async_status_cache["at"] = now
+        _async_status_cache["data"] = result
+        return result
     except Exception:
+        # 查询失败时保留 10 秒内的最近状态，不让页面因为一次抖动移除 <img>。
+        if now - cached_at <= 10.0:
+            return cached
         return {}
 
 
