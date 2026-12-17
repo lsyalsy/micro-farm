@@ -416,7 +416,7 @@ def test_alarms_and_ack(app, client):
 
 def test_pest_high_confidence(client):
     login(client, "grower", "grower123")
-    data = {"image": (io.BytesIO(b"fake-jpeg-bytes"), "early_blight.jpg")}
+    data = {"image": (io.BytesIO(b"\xff\xd8\xff\xe0fake-jpeg-bytes"), "early_blight.jpg")}
     res = client.post("/api/pest/analyze", data=data, content_type="multipart/form-data")
     body = res.get_json()
     assert res.status_code == 200
@@ -600,7 +600,7 @@ def test_history_stats_and_csv_export(client):
 
 def test_pest_reports_list(client):
     login(client)
-    data = {"image": (io.BytesIO(b"fake-jpeg-bytes"), "early_blight.jpg")}
+    data = {"image": (io.BytesIO(b"\xff\xd8\xff\xe0fake-jpeg-bytes"), "early_blight.jpg")}
     assert client.post("/api/pest/analyze", data=data, content_type="multipart/form-data").status_code == 200
     reports = client.get("/api/pest/reports?farm_id=1").get_json()["data"]
     assert len(reports) >= 1

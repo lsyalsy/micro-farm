@@ -16,6 +16,7 @@ import csv
 import hashlib
 import hmac
 import io
+import ipaddress
 import math
 import os
 import random
@@ -38,6 +39,7 @@ from flask import (Flask, Response, current_app, g, jsonify, redirect, render_te
                    request, send_from_directory, session, stream_with_context,
                    url_for)
 from flask.json.provider import DefaultJSONProvider
+from werkzeug.exceptions import HTTPException
 from werkzeug.security import check_password_hash, generate_password_hash
 from werkzeug.utils import secure_filename
 
@@ -146,10 +148,66 @@ def now_iso() -> str:
     return datetime.now().replace(microsecond=0).isoformat(sep=" ")
 
 
+def _env_bool(name: str, default: bool = False) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or raw == "":
+        return bool(default)
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _load_or_create_secret_key(app: Flask) -> str:
+    """SECRET_KEY 未配置时持久化到实例目录，保证重启后会话不失效。"""
+    override = app.config.get("SECRET_KEY_FILE")
+    key_path = Path(override) if override else Path(app.instance_path) / "secret_key"
+    key_path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        if key_path.is_file():
+            existing = key_path.read_text(encoding="utf-8").strip()
+            if existing:
+                try:
+                    os.chmod(key_path, 0o600)
+                except OSError:
+                    pass
+                return existing
+    except OSError:
+        pass
+    key = secrets.token_hex(32)
+    try:
+        fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        try:
+            existing = key_path.read_text(encoding="utf-8").strip()
+            if existing:
+                return existing
+        except OSError:
+            pass
+        fd = os.open(str(key_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(key)
+    try:
+        os.chmod(key_path, 0o600)
+    except OSError:
+        pass
+    return key
+
+
+HTTP_ERROR_MESSAGES = {
+    400: (40001, "请求参数错误"),
+    401: (40101, "未登录或登录已过期"),
+    403: (40301, "无权限访问"),
+    404: (40401, "请求的资源不存在"),
+    405: (40501, "请求方法不允许"),
+    409: (40901, "请求冲突"),
+    413: (41301, "请求体超过大小限制"),
+    415: (41501, "不支持的媒体类型"),
+    429: (42901, "请求过于频繁"),
+}
+
+
 def create_app(config: dict | None = None) -> Flask:
     app = Flask(__name__)
     app.config.from_mapping(
-        SECRET_KEY=os.environ.get("SECRET_KEY") or secrets.token_hex(32),
+        SECRET_KEY=os.environ.get("SECRET_KEY") or None,
         DB_SERVER=os.environ.get("DB_SERVER", "localhost"),
         DB_NAME=os.environ.get("DB_NAME", "MicroFarm"),
         DB_DRIVER=os.environ.get("DB_DRIVER", "ODBC Driver 17 for SQL Server"),
@@ -160,6 +218,11 @@ def create_app(config: dict | None = None) -> Flask:
         DB_PATH=os.environ.get("DB_PATH", str(BASE_DIR / "microfarm.db")),
         UPLOAD_DIR=str(UPLOAD_DIR),
         JSON_AS_ASCII=False,
+        MAX_CONTENT_LENGTH=int(os.environ.get("MAX_CONTENT_LENGTH", str(16 * 1024 * 1024))),
+        SESSION_COOKIE_NAME=os.environ.get("SESSION_COOKIE_NAME", "microfarm_session"),
+        SESSION_COOKIE_HTTPONLY=_env_bool("SESSION_COOKIE_HTTPONLY", True),
+        SESSION_COOKIE_SECURE=_env_bool("SESSION_COOKIE_SECURE", False),
+        SESSION_COOKIE_SAMESITE=os.environ.get("SESSION_COOKIE_SAMESITE", "Lax"),
         CAMERA_STREAM_URL=os.environ.get("CAMERA_STREAM_URL", "http://192.168.43.10/stream"),
         CAMERA_PROBE_TIMEOUT=0.8,
         CAMERA_FRAME_MAX_BYTES=int(os.environ.get("CAMERA_FRAME_MAX_BYTES", str(2 * 1024 * 1024))),
@@ -169,10 +232,13 @@ def create_app(config: dict | None = None) -> Flask:
         CAMERA_STREAM_MAX_TOTAL=int(os.environ.get("CAMERA_STREAM_MAX_TOTAL", "16")),
         CAMERA_STREAM_MAX_PER_CAMERA=int(os.environ.get("CAMERA_STREAM_MAX_PER_CAMERA", "4")),
         CAMERA_SNAPSHOT_MAX_FAILURES=int(os.environ.get("CAMERA_SNAPSHOT_MAX_FAILURES", "1")),
+        CAMERA_BLOCK_PRIVATE_NETWORKS=_env_bool("CAMERA_BLOCK_PRIVATE_NETWORKS", False),
         PERMANENT_SESSION_LIFETIME=timedelta(hours=2),
     )
     if config:
         app.config.update(config)
+    if not app.config.get("SECRET_KEY"):
+        app.config["SECRET_KEY"] = _load_or_create_secret_key(app)
     app.json = MicroFarmJSONProvider(app)
     app.camera_stream_limiter = CameraStreamLimiter(
         app.config["CAMERA_STREAM_MAX_TOTAL"],
@@ -198,6 +264,19 @@ def create_app(config: dict | None = None) -> Flask:
         resp.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         resp.headers.setdefault("Referrer-Policy", "same-origin")
         return resp
+
+    @app.errorhandler(HTTPException)
+    def handle_http_error(exc):
+        status = int(exc.code or 500)
+        code, message = HTTP_ERROR_MESSAGES.get(status, (50001, "服务器内部错误" if status >= 500 else "请求失败"))
+        return fail(code, message, status)
+
+    @app.errorhandler(Exception)
+    def handle_unexpected_error(exc):
+        if isinstance(exc, HTTPException):
+            return handle_http_error(exc)
+        app.logger.exception("Unhandled exception on %s %s", request.method, request.path)
+        return fail(50001, "服务器内部错误", 500)
 
     Path(app.config["UPLOAD_DIR"]).mkdir(parents=True, exist_ok=True)
     init_db(app.config, app.config["CAMERA_STREAM_URL"])
@@ -384,7 +463,70 @@ def normalize_camera_urls(con: dbx.Connection) -> None:
                         (normalized, urlparse(normalized).hostname or "", row["camera_id"]))
 
 
-def normalize_stream_url(raw: str) -> str:
+CAMERA_METADATA_HOSTNAMES = {
+    "metadata", "metadata.google.internal", "metadata.azure.com",
+    "instance-data", "instance-data.ec2.internal",
+}
+CAMERA_METADATA_IPS = {
+    ipaddress.ip_address("100.100.100.200"),  # 阿里云元数据
+    ipaddress.ip_address("fd00:ec2::254"),     # AWS IPv6 元数据
+    ipaddress.ip_address("fe80::a9fe:a9fe"),   # AWS IPv6 元数据备用
+}
+
+
+def _camera_block_private_networks(explicit: bool | None = None) -> bool:
+    if explicit is not None:
+        return bool(explicit)
+    try:
+        return bool(current_app.config.get("CAMERA_BLOCK_PRIVATE_NETWORKS", False))
+    except RuntimeError:
+        return _env_bool("CAMERA_BLOCK_PRIVATE_NETWORKS", False)
+
+
+def _normalize_ip(ip):
+    if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+        return ip.ipv4_mapped
+    return ip
+
+
+def _is_metadata_ip(ip) -> bool:
+    ip = _normalize_ip(ip)
+    return bool(ip.is_link_local or ip in CAMERA_METADATA_IPS)
+
+
+def _is_blocked_private_ip(ip) -> bool:
+    ip = _normalize_ip(ip)
+    return bool(ip.is_private or ip.is_loopback or ip.is_link_local
+                or ip.is_reserved or ip.is_multicast or ip.is_unspecified)
+
+
+def validate_camera_host(host: str, *, block_private: bool | None = None) -> str:
+    """校验摄像头主机：始终拦截云元数据地址；内网限制可选、默认允许局域网。"""
+    host_clean = (host or "").strip().strip("[]").rstrip(".").lower()
+    if not host_clean:
+        raise ValueError("视频流地址格式不正确")
+    if host_clean in CAMERA_METADATA_HOSTNAMES or host_clean.startswith("metadata."):
+        raise ValueError("不允许访问云元数据地址")
+    ips = []
+    try:
+        ips = [ipaddress.ip_address(host_clean)]
+    except ValueError:
+        try:
+            infos = socket.getaddrinfo(host_clean, None)
+            ips = list({ipaddress.ip_address(str(info[4][0]).split("%")[0])
+                        for info in infos})
+        except (OSError, ValueError):
+            ips = []
+    block_private_enabled = _camera_block_private_networks(block_private)
+    for ip in ips:
+        if _is_metadata_ip(ip):
+            raise ValueError("不允许访问云元数据地址")
+        if block_private_enabled and _is_blocked_private_ip(ip):
+            raise ValueError("不允许访问内网/保留地址")
+    return host_clean
+
+
+def normalize_stream_url(raw: str, *, block_private: bool | None = None) -> str:
     """把用户输入的 IP / URL 规范成该固件的 MJPEG 地址。
 
     课程使用的 ESP32-S2 WEB CAM 固件：
@@ -400,10 +542,14 @@ def normalize_stream_url(raw: str) -> str:
     parsed = urlparse(value)
     if parsed.scheme not in ("http", "https") or not parsed.hostname:
         raise ValueError("视频流地址格式不正确")
+    validate_camera_host(parsed.hostname, block_private=block_private)
     path = parsed.path or "/"
     if path in ("", "/") or path.rstrip("/") == "/capture":
         path = "/stream"
-    port = parsed.port
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("视频流地址端口不正确") from exc
     if port is None and path.startswith("/stream"):
         port = 81
     netloc = parsed.hostname
@@ -412,12 +558,16 @@ def normalize_stream_url(raw: str) -> str:
     return urlunparse((parsed.scheme, netloc, path, "", parsed.query, ""))
 
 
-def camera_capture_url(stream_url: str) -> str:
+def camera_capture_url(stream_url: str, *, block_private: bool | None = None) -> str:
     """该固件的抓拍在 80 端口 /capture，流地址在 81 端口 /stream。"""
     parsed = urlparse(stream_url or "")
     if not parsed.hostname:
         raise ValueError("摄像头地址未配置")
-    port = parsed.port
+    validate_camera_host(parsed.hostname, block_private=block_private)
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("摄像头地址端口不正确") from exc
     if port == 81:
         port = None
     netloc = parsed.hostname if not port else f"{parsed.hostname}:{port}"
@@ -780,7 +930,7 @@ def snapshot_all_cameras(app) -> int:
         except Exception:
             continue
         ext = ".png" if "png" in ctype else ".jpg"
-        filename = f"auto_{cam['camera_id']}_{datetime.now():%Y%m%d%H%M%S}{ext}"
+        filename = random_upload_name(f"auto_{cam['camera_id']}_", ext)
         (Path(app.config["UPLOAD_DIR"]) / filename).write_bytes(data)
         ts = now_iso()
         execute("INSERT INTO video_record (camera_id, file_path, start_time, end_time, file_size, status) "
@@ -898,6 +1048,24 @@ def ok(data=None, **extra):
 
 def fail(code: int, message: str, status: int = 400):
     return jsonify({"code": code, "message": message, "data": None}), status
+
+
+IMAGE_MAGIC_SIGNATURES = (
+    (b"\xff\xd8\xff", ".jpg"),
+    (b"\x89PNG\r\n\x1a\n", ".png"),
+)
+
+
+def detect_image_extension(data: bytes) -> str | None:
+    """按文件魔数识别图片真实类型，不信任客户端扩展名。"""
+    for magic, ext in IMAGE_MAGIC_SIGNATURES:
+        if data.startswith(magic):
+            return ext
+    return None
+
+
+def random_upload_name(prefix: str, ext: str) -> str:
+    return f"{prefix}{uuid.uuid4().hex}{ext}"
 
 
 # ------------------------------------------------------------------ 通用能力
@@ -1738,6 +1906,40 @@ def register_routes(app: Flask):
         return csv_response("audit_logs.csv", ["时间", "用户", "动作", "对象类型", "对象", "结果", "IP"],
                             [[r[0], r[1] or "", r[2], r[3], r[4], "成功" if r[5] else "失败", r[6]] for r in rows])
 
+    # ---------------- 健康检查
+    @app.get("/healthz")
+    def healthz():
+        checks = {}
+        db_ok = False
+        backend = current_app.config.get("DB_BACKEND", "sqlite")
+        try:
+            row = query_one("SELECT 1 AS ok")
+            db_ok = bool(row and int(row["ok"]) == 1)
+        except Exception as exc:
+            app.logger.warning("healthz 数据库检查失败: %s", exc)
+        checks["database"] = {"status": "ok" if db_ok else "error", "backend": backend}
+        upload_ok = False
+        try:
+            upload_dir = Path(current_app.config["UPLOAD_DIR"])
+            upload_ok = upload_dir.is_dir() and os.access(upload_dir, os.W_OK)
+        except OSError:
+            upload_ok = False
+        checks["upload_dir"] = {"status": "ok" if upload_ok else "error"}
+        try:
+            broker_ok = camera_broker is not None
+        except Exception:
+            broker_ok = False
+        checks["camera_broker"] = {"status": "ok" if broker_ok else "error"}
+        healthy = db_ok and upload_ok and broker_ok
+        return jsonify({
+            "status": "ok" if healthy else "degraded",
+            "database": checks["database"]["status"],
+            "upload_dir": checks["upload_dir"]["status"],
+            "camera_broker": checks["camera_broker"]["status"],
+            "checks": checks,
+            "server_time": now_iso(),
+        }), 200 if healthy else 503
+
     # ---------------- 数据大屏
     @app.get("/api/screen/farms")
     def api_screen_farms():
@@ -2042,15 +2244,16 @@ def register_routes(app: Flask):
             if camera_broker.should_persist(camera_id, 5.0):
                 try:
                     save_latest_camera_frame(camera_id, data)
-                except Exception:
-                    pass
+                except Exception as exc:
+                    app.logger.warning("保存直播摄像头最新帧失败 camera_id=%s: %s", camera_id, exc)
             # 心跳由 /api/cameras 读取时按内存帧判断，无需每帧写 SQLite。
             return ok({"camera_id": camera_id, "bytes": len(data),
                        "sequence": frame.sequence, "live": True})
         try:
             save_latest_camera_frame(camera_id, data)
         except OSError as exc:
-            return fail(50001, f"保存图像失败：{exc}", 500)
+            app.logger.warning("保存上传摄像头帧失败 camera_id=%s: %s", camera_id, exc)
+            return fail(50001, "保存图像失败", 500)
         ts = now_iso()
         execute("UPDATE camera SET last_frame_at=?, status=1 WHERE camera_id=?", (ts, camera_id))
         return ok({"camera_id": camera_id, "bytes": len(data), "received_at": ts})
@@ -2220,6 +2423,10 @@ def register_routes(app: Flask):
             return resp
         if not camera["stream_url"]:
             return fail(40401, "摄像头未配置视频流", 404)
+        try:
+            validate_camera_host(urlparse(camera["stream_url"]).hostname)
+        except ValueError as exc:
+            return fail(42201, str(exc), 422)
 
         limiter = current_app.camera_stream_limiter
         lease = limiter.acquire(camera_id)
@@ -2291,10 +2498,11 @@ def register_routes(app: Flask):
         try:
             data, ctype = fetch_camera_image(camera)
         except Exception as exc:
+            app.logger.warning("摄像头抓拍失败 camera_id=%s: %s", camera_id, exc)
             execute("UPDATE camera SET status=0 WHERE camera_id=?", (camera_id,))
-            return fail(50301, f"抓拍失败：{exc}", 503)
+            return fail(50301, "抓拍失败，摄像头暂不可用", 503)
         ext = ".png" if "png" in ctype else ".jpg"
-        filename = f"camera_{camera_id}_{datetime.now():%Y%m%d%H%M%S}{ext}"
+        filename = random_upload_name(f"camera_{camera_id}_", ext)
         (Path(app.config["UPLOAD_DIR"]) / filename).write_bytes(data)
         ts = now_iso()
         record_id = execute(
@@ -2785,12 +2993,14 @@ def register_routes(app: Flask):
         camera_id = request.form.get("camera_id", type=int)
         farm_id = request.form.get("farm_id", 1, type=int)
         if file and file.filename:
-            ext = Path(secure_filename(file.filename)).suffix.lower()
-            if ext not in (".jpg", ".jpeg", ".png"):
-                return fail(42201, "仅支持 JPG/PNG 图片", 422)
             data = file.read()
+            if not data:
+                return fail(42201, "图片为空或超过 10MB", 422)
+            ext = detect_image_extension(data)
+            if not ext:
+                return fail(42201, "仅支持有效的 JPG/PNG 图片", 422)
             name = file.filename.lower()
-            filename = f"{uuid.uuid4().hex}{ext}"
+            filename = random_upload_name("", ext)
         elif camera_id:
             camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
             if not camera:
@@ -2799,10 +3009,11 @@ def register_routes(app: Flask):
             try:
                 data, ctype = fetch_camera_image(camera)
             except Exception as exc:
-                return fail(50301, f"摄像头抓拍失败：{exc}", 503)
+                app.logger.warning("病虫害识别抓拍失败 camera_id=%s: %s", camera_id, exc)
+                return fail(50301, "摄像头抓拍失败，请稍后重试", 503)
             ext = ".png" if "png" in ctype else ".jpg"
             name = f"camera_{camera_id}{ext}".lower()
-            filename = f"pest_{camera_id}_{datetime.now():%Y%m%d%H%M%S}{ext}"
+            filename = random_upload_name(f"pest_{camera_id}_", ext)
         else:
             return fail(42201, "请上传 JPG/PNG 图片，或选择摄像头抓拍", 422)
         if not data or len(data) > 10 * 1024 * 1024:
