@@ -133,14 +133,14 @@ else
   echo "    未检测到已启用的 ufw（如使用 iptables/firewalld，请自行放行 8554/tcp、8888/tcp）。"
 fi
 echo "    ! 云服务器控制台安全组同样需要放行入方向 TCP 8554（仅推流用）与 8888（HLS 观看）；"
-echo "      若改为用 nginx 80 端口反代 /hls/，可只放行 8554，不对公网开放 8888（见 HLS_SCREEN.md）。"
+echo "      若改为用 nginx 80 端口反代 /cam/cam1/，可只放行 8554，不对公网开放 8888（见 HLS_SCREEN.md）。"
 
 cat <<EOF
 
 [完成] MediaMTX 已启动。
   查看状态：sudo systemctl status mediamtx
   实时日志：sudo journalctl -u mediamtx -f
-  推流地址：rtsp://8.210.39.250:8554/farm/cam1（在 Ubuntu VM 上由 video/push_camera.sh 主动推出）
-  HLS 地址：http://8.210.39.250:8888/farm/cam1/index.m3u8
-  就绪检查：curl -I http://127.0.0.1:8888/farm/cam1/index.m3u8
+  推流地址：rtsp://8.210.39.250:8554/cam/cam1（在 Ubuntu VM 上由 video/push_camera.sh 主动推出）
+  HLS 地址：http://8.210.39.250:8888/cam/cam1/index.m3u8
+  就绪检查：curl -L http://127.0.0.1:8888/cam/cam1/index.m3u8
 EOF

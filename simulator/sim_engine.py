@@ -1069,6 +1069,7 @@ class SimState:
             "clock_paused": self.clock.paused(),
             "seed": self.seed,
             "connected": last_ok,
+            "last_report_ok": last_ok,
             "network_online": not self.faults.gateway_offline() and not self._link_down,
             "last_report_ts": last_ts,
             "last_error": last_error,
