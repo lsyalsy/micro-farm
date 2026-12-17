@@ -307,7 +307,7 @@ async function loadCameras() {
   state.cameraLoading = true;
   const seq = ++state.cameraSeq;
   try {
-    const body = await getJSON("/api/cameras");
+    const body = await getJSON("/api/cameras?view=screen");
     if (seq !== state.cameraSeq || document.hidden) return;
     renderCameras(body.data || []);
   } catch {

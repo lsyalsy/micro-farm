@@ -1656,13 +1656,25 @@ def register_routes(app: Flask):
         rows = query("SELECT farm_id, name FROM farm WHERE status=1 AND is_public=1 ORDER BY farm_id")
         return ok([dict(r) for r in rows])
 
+    def screen_camera_rows():
+        """大屏统一视频：Computer 农园摄像头 + 1 路开发板上传摄像头。"""
+        rows = query("SELECT * FROM camera WHERE farm_id=1 ORDER BY camera_id")
+        dev = query_one(
+            "SELECT * FROM camera WHERE farm_id=2 AND source_type='upload' ORDER BY camera_id LIMIT 1")
+        if dev:
+            rows.append(dev)
+        return rows
+
     @app.get("/api/screen/dashboard")
     def api_screen_dashboard():
-        # 大屏默认使用统一数据视图；管理端显式传 farm_id 时仍按农园查询。
+        # 大屏默认合并所有公开农园：传感器农园（Farm 2）的新鲜数据优先，缺失指标回退 Computer 农园（Farm 1）。
         raw_farm_id = request.args.get("farm_id")
         farm_id = request.args.get("farm_id", type=int)
         if raw_farm_id is not None and farm_id is None:
             return fail(42201, "farm_id 必须为整数", 422)
+        mark_stale_devices_offline()
+        cutoff = fresh_cutoff()
+        public_farms = "SELECT farm_id FROM farm WHERE status=1 AND is_public=1"
         farm = None
         if farm_id is not None:
             farm = query_one("SELECT farm_id, name FROM farm WHERE farm_id=? AND status=1", (farm_id,))
@@ -1670,11 +1682,25 @@ def register_routes(app: Flask):
                 return fail(40401, "微农园不存在", 404)
             farm_scope = " AND farm_id=?"
             farm_args = (farm_id,)
+            preferred_id = None
         else:
-            farm_scope = " AND farm_id IN (SELECT farm_id FROM farm WHERE status=1 AND is_public=1)"
+            farm_scope = " AND farm_id IN (" + public_farms + ")"
             farm_args = ()
-        mark_stale_devices_offline()
-        cutoff = fresh_cutoff()
+            pref = query_one(
+                "SELECT farm_id FROM farm WHERE status=1 AND is_public=1 AND farm_id<>1 ORDER BY farm_id LIMIT 1")
+            preferred_id = pref["farm_id"] if pref else None
+
+        def metric_source(metric: str) -> int:
+            """统一视图：传感器农园有该指标新鲜数据时采用，否则回退 Computer 农园。"""
+            if farm_id is not None:
+                return farm_id
+            if preferred_id is not None and query_one(
+                    "SELECT 1 FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                    "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? AND r.quality<>2 LIMIT 1",
+                    (preferred_id, metric, cutoff)):
+                return preferred_id
+            return 1
+
         fresh_count = query_one(
             "SELECT COUNT(*) AS c FROM reading WHERE quality<>2 AND ts>=?" + farm_scope,
             (cutoff, *farm_args))["c"]
@@ -1683,62 +1709,59 @@ def register_routes(app: Flask):
             "SELECT MAX(ts) AS ts FROM reading WHERE 1=1" + farm_scope, farm_args)
         last_data_at = last_row["ts"] if last_row else None
         latest = {}
+        trends = {}
         for metric, (name, default_unit) in SCREEN_METRICS.items():
             row = None
+            rows = []
             if fresh:
+                src = metric_source(metric)
                 row = query_one(
                     "SELECT r.value, r.ts, s.unit FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                    "WHERE s.measure_type=? AND r.ts>=?" + farm_scope + " ORDER BY r.ts DESC LIMIT 1",
-                    (metric, cutoff, *farm_args))
+                    "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? ORDER BY r.ts DESC LIMIT 1",
+                    (src, metric, cutoff))
+                rows = query(
+                    "SELECT r.ts, r.value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                    "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? "
+                    "AND r.ts >= datetime('now','localtime','-65 minutes') ORDER BY r.ts",
+                    (src, metric, cutoff))
             latest[metric] = {
                 "name": name,
                 "value": round(row["value"], 2) if row else None,
                 "unit": row["unit"] if row else default_unit,
                 "ts": row["ts"] if row else None,
             }
-        trends = {}
-        for metric in SCREEN_METRICS:
-            rows = []
-            if fresh:
-                rows = query(
-                    "SELECT r.ts, r.value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                    "WHERE s.measure_type=? AND r.ts>=? "
-                    "AND r.ts >= datetime('now','localtime','-65 minutes')" + farm_scope +
-                    " ORDER BY r.ts",
-                    (metric, cutoff, *farm_args))
             trends[metric] = [{"ts": r["ts"], "value": round(r["value"], 2)} for r in rows]
-        # 小时降雨按整点聚合（同一小时内多条采样取平均），避免高频上报把柱子刷成分钟级
+        rain_src = metric_source("rainfall_hourly") if fresh else None
         rain = []
         if fresh:
             rain_rows = query(
                 "SELECT substr(r.ts,1,13) AS hour, ROUND(AVG(r.value),2) AS value "
                 "FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE s.measure_type='rainfall_hourly' "
-                "AND r.ts >= datetime('now','localtime','-24 hours')" + farm_scope +
-                " GROUP BY substr(r.ts,1,13) ORDER BY hour", farm_args)
+                "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' "
+                "AND r.ts >= datetime('now','localtime','-24 hours') "
+                "GROUP BY substr(r.ts,1,13) ORDER BY hour", (rain_src,))
             rain = [{"ts": f"{r['hour']}:00:00", "value": r["value"]} for r in rain_rows]
         today = datetime.now().strftime("%Y-%m-%d")
         avg_temp = None
         avg_humi = None
         rain_total = None
         if fresh:
+            t_src = metric_source("air_temperature")
+            h_src = metric_source("air_humidity")
             avg_temp = query_one(
                 "SELECT ROUND(AVG(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE s.measure_type='air_temperature' "
-                "AND r.ts >= datetime('now','localtime','-60 minutes')" + farm_scope,
-                farm_args)["v"]
+                "WHERE r.farm_id=? AND s.measure_type='air_temperature' "
+                "AND r.ts >= datetime('now','localtime','-60 minutes')", (t_src,))["v"]
             avg_humi = query_one(
                 "SELECT ROUND(AVG(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE s.measure_type='air_humidity' "
-                "AND r.ts >= datetime('now','localtime','-60 minutes')" + farm_scope,
-                farm_args)["v"]
-            # 近 24 小时降雨量 = 各小时平均降雨量的总和，而不是把所有高频采样值直接相加
+                "WHERE r.farm_id=? AND s.measure_type='air_humidity' "
+                "AND r.ts >= datetime('now','localtime','-60 minutes')", (h_src,))["v"]
             rain_total = query_one(
                 "SELECT ROUND(COALESCE(SUM(h.v),0),1) AS v FROM ("
                 "SELECT AVG(r.value) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE s.measure_type='rainfall_hourly' "
-                "AND r.ts >= datetime('now','localtime','-24 hours')" + farm_scope +
-                " GROUP BY substr(r.ts,1,13)) h", farm_args)["v"] or 0
+                "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' "
+                "AND r.ts >= datetime('now','localtime','-24 hours') "
+                "GROUP BY substr(r.ts,1,13)) h", (rain_src,))["v"] or 0
         online = query_one(
             "SELECT COUNT(*) AS c FROM sensor_node WHERE status=1" + farm_scope, farm_args)["c"]
         alarms_today = query_one(
@@ -1747,7 +1770,8 @@ def register_routes(app: Flask):
         device_row = query_one(
             "SELECT node_sn AS device_id, node_sn AS name, location, status, last_heartbeat AS last_seen "
             "FROM sensor_node WHERE 1=1" + farm_scope +
-            " ORDER BY CASE WHEN status=1 THEN 0 ELSE 1 END, node_id LIMIT 1", farm_args)
+            " ORDER BY CASE WHEN status=1 THEN 0 ELSE 1 END, "
+            "CASE WHEN farm_id=1 THEN 1 ELSE 0 END, node_id LIMIT 1", farm_args)
         device = None
         if device_row:
             device = dict(device_row)
@@ -1758,9 +1782,12 @@ def register_routes(app: Flask):
         alerts = [{"id": a["alarm_id"], "level": "info" if a["level"] == 1 else "warning",
                    "message": a["message"], "created_at": a["created_at"], "resolved": a["status"] != 0}
                   for a in alert_rows]
-        cam_total = query_one("SELECT COUNT(*) AS c FROM camera WHERE 1=1" + farm_scope, farm_args)["c"]
-        cam_online = query_one(
-            "SELECT COUNT(*) AS c FROM camera WHERE status=1" + farm_scope, farm_args)["c"]
+        if farm_id is None:
+            cam_rows = screen_camera_rows()
+        else:
+            cam_rows = query("SELECT * FROM camera WHERE farm_id=? ORDER BY camera_id", (farm_id,))
+        cam_total = len(cam_rows)
+        cam_online = sum(1 for c in cam_rows if c["status"] == 1)
         return jsonify({
             "code": 0,
             "fresh": fresh,
@@ -1793,6 +1820,11 @@ def register_routes(app: Flask):
 
     @app.get("/api/cameras")
     def api_cameras():
+        if request.args.get("view") == "screen":
+            rows = screen_camera_rows()
+            include_url = bool(session.get("user_id")) and has_permission("video:view")
+            live_statuses = async_live_statuses()
+            return ok([camera_payload(c, include_url, live_statuses.get(c["camera_id"])) for c in rows])
         raw_farm_id = request.args.get("farm_id")
         farm_id = request.args.get("farm_id", type=int)
         if raw_farm_id is not None and farm_id is None:

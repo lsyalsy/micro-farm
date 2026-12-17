@@ -71,6 +71,38 @@ class LatestFrameQueue:
         return data
 
 
+class OrderedFrameQueue:
+    """stream 模式使用：按序保留最近若干帧，避免一次读到多帧时互相覆盖。"""
+
+    def __init__(self, maxsize: int = 32) -> None:
+        self._queue: queue.Queue = queue.Queue(maxsize=maxsize)
+        self._lock = threading.Lock()
+        self.sequence = 0
+        self.dropped = 0
+
+    def put(self, data: bytes) -> None:
+        with self._lock:
+            self.sequence += 1
+            try:
+                self._queue.put_nowait(data)
+            except queue.Full:
+                try:
+                    self._queue.get_nowait()
+                    self.dropped += 1
+                except queue.Empty:
+                    pass
+                try:
+                    self._queue.put_nowait(data)
+                except queue.Full:
+                    self.dropped += 1
+
+    def get(self, timeout: float = 2.0) -> bytes | None:
+        try:
+            return self._queue.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+
 def iter_mjpeg_jpegs(stream, initial: bytes = b""):
     """从 multipart/x-mixed-replace 或未知 boundary 的 MJPEG 流中提取 JPEG。"""
     buffer = initial
@@ -108,7 +140,11 @@ class CameraRelay(threading.Thread):
         self.server_base = server_base.rstrip("/")
         self.config = config
         self.stop_event = stop_event
-        self.worker_queues = [LatestFrameQueue() for _ in range(max(1, config.upload_workers))]
+        # stream 模式只有一个发送线程，用有界有序队列保留突发帧。
+        if config.push_mode.lower() == "stream":
+            self.worker_queues = [OrderedFrameQueue()]
+        else:
+            self.worker_queues = [LatestFrameQueue() for _ in range(max(1, config.upload_workers))]
         self._rr = 0
         self.frames_in = 0
         self.frames_sent = 0

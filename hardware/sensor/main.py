@@ -1,17 +1,25 @@
 # -*- coding: utf-8 -*-
-"""微农云智 - ESP32-S3 传感器节点（MicroPython）
+"""微农云智 - 普中 ESP32-S3 AI 机器视觉大板单板综合节点（MicroPython）
 
-适配课程实验箱：DHT11(GPIO13) + 土壤湿度(GPIO4 ADC) + 光照(GPIO5 ADC)
-可选：DS18B20 土壤温度(GPIO15)、继电器灌溉(GPIO6)、板载 RGB(GPIO48)
+同一块大板上同时完成：
+  - DHT22 温湿度（GPIO4）：替代展示土壤温度 S-31 / 土壤湿度 S-32，
+    同时上报真实空气温湿度 S-33 / S-34
+  - 光敏传感器（GPIO5 ADC）：光照 S-35
+  - 板载继电器（GPIO45，低电平吸合）：轮询平台灌溉指令
+  - 板载 RGB 彩灯（GPIO16）：WiFi 连接状态指示
+  - OV2640 摄像头（板载 FPC）：每 5 秒抓拍 JPEG 直传平台
 
-烧录前修改 WiFi / SERVER_URL / NODE_SN。
-平台默认端口 5001；若改了端口，SERVER_URL 同步修改。
+烧录前修改 WiFi / SERVER_URL / CAMERA_ID / CAMERA_TOKEN。
+本固件为单任务轮询：不要再同时运行 camera/main.py（阻塞式图传）或
+camera/upload_main.py，否则会抢占摄像头和网络。
+
 上报节点 NODE_SN=N-REAL，传感器编号 S-31~S-35；
 首次使用前在服务器 app 目录执行 tools/setup_groups.py 完成注册，
 数据直接进入统一环境监测大屏。
 """
 import gc
 import json
+import os
 import time
 
 import machine
@@ -38,11 +46,9 @@ except ImportError:
     esp32 = None
 
 try:
-    import onewire
-    import ds18x20
+    import sensor as camera_sensor
 except ImportError:
-    onewire = None
-    ds18x20 = None
+    camera_sensor = None
 
 # ==================== 用户配置区 ====================
 WIFI_SSID = "your-wifi"
@@ -53,22 +59,33 @@ FARM_ID = 2
 
 # 真实节点在 SMU微农园 下使用的传感器编号（在服务器初始化时已登记）
 SENSOR_CODE = {
-    "soil_temperature": "S-31",     # DS18B20（可选）
-    "soil_moisture": "S-32",        # 土壤湿度 ADC
-    "air_temperature": "S-33",      # DHT11 温度
-    "air_humidity": "S-34",         # DHT11 湿度
-    "light": "S-35",                # 光照 ADC
+    "soil_temperature": "S-31",     # DHT22 温度替代演示值（非真实土壤测量）
+    "soil_moisture": "S-32",        # DHT22 湿度替代演示值（非真实土壤测量）
+    "air_temperature": "S-33",      # DHT22 温度
+    "air_humidity": "S-34",         # DHT22 湿度
+    "light": "S-35",                # 光敏 ADC
 }
 
-DHT_MODEL = "DHT11"       # DHT11 / DHT22
-DHT_PIN = 13
-SOIL_ADC_PIN = 4          # 土壤湿度模拟量
-LIGHT_ADC_PIN = 5         # 光照模拟量
-RELAY_PIN = 6             # 继电器/电磁阀控制脚
-RELAY_ACTIVE_LOW = True   # 低电平触发继电器
-RGB_PIN = 48              # 板载 WS2812
-ENABLE_DS18B20 = False    # 有 DS18B20 时置 True
-DS18B20_PIN = 15
+# ---- 普中 ESP32-S3 AI 机器视觉大板引脚（按实际接线） ----
+DHT_MODEL = "DHT22"       # DHT11 / DHT22
+DHT_PIN = 4               # DHT22 DATA
+LIGHT_ADC_PIN = 5         # 光敏 AO（ADC1_CH4，WiFi 下可用）
+RELAY_PIN = 45            # 继电器 REL（课程大板 J5 REL 接 GPIO45）
+RELAY_ACTIVE_LOW = True   # 低电平吸合；若动作相反改为 False
+RGB_PIN = 16              # 大板 RGB 彩灯模块 WS（若实际接到别的脚再改）
+
+# ---- 摄像头：OV2640 定时抓拍直传 ----
+ENABLE_CAMERA = True
+CAMERA_ID = 0
+CAMERA_TOKEN = "paste-upload-token-here"
+CAMERA_UPLOAD_INTERVAL = 5    # 抓拍上传成功后的间隔（秒）
+CAMERA_RETRY_INTERVAL = 10    # 抓拍/上传失败后的重试间隔（秒）
+CAMERA_HTTP_TIMEOUT = 12
+JPEG_QUALIFY_MIN_BYTES = 1024
+MAX_JPEG_BYTES = 2 * 1024 * 1024
+# auto：先试 snapshot(path)，再试 capture()/snapshot() 直接返回 bytes
+CAPTURE_MODE = "auto"
+CAPTURE_PATH = "/microfarm_latest.jpg"
 
 SAMPLE_INTERVAL = 60      # 采样并上报周期（秒）
 HEARTBEAT_INTERVAL = 30   # 心跳周期（秒）
@@ -78,10 +95,7 @@ HTTP_TIMEOUT = 4
 BUFFER_LIMIT = 120        # 断网缓存批次数
 # ====================================================
 
-# 土壤湿度标定：完全干燥与浸水时的 ADC 读数，按实际探头修改
-SOIL_DRY_RAW = 3200
-SOIL_WET_RAW = 1200
-LIGHT_MAX_LUX = 100000
+LIGHT_MAX_LUX = 100000    # 光敏换算上限，可按实际模块标定
 
 wlan = network.WLAN(network.STA_IF)
 wlan.active(True)
@@ -93,8 +107,6 @@ elif dht:
 else:
     dht_sensor = None
 
-soil_adc = machine.ADC(machine.Pin(SOIL_ADC_PIN))
-soil_adc.atten(machine.ADC.ATTN_11DB)
 light_adc = machine.ADC(machine.Pin(LIGHT_ADC_PIN))
 light_adc.atten(machine.ADC.ATTN_11DB)
 
@@ -268,29 +280,25 @@ def send_heartbeat():
 def read_dht(items, ts):
     if dht_sensor is None:
         return
-    for attempt in range(3):
+    for attempt in range(2):
         try:
             dht_sensor.measure()
             temp = dht_sensor.temperature()
             humi = dht_sensor.humidity()
             if temp is not None and humi is not None:
-                items.append({"sensor_code": SENSOR_CODE["air_temperature"], "value": round(temp, 1), "quality": 0})
-                items.append({"sensor_code": SENSOR_CODE["air_humidity"], "value": round(humi, 1), "quality": 0})
+                t = round(temp, 1)
+                h = round(humi, 1)
+                # 土壤温湿度使用 DHT22 数据替代展示（非真实土壤测量）
+                items.append({"sensor_code": SENSOR_CODE["soil_temperature"], "value": t, "quality": 0})
+                items.append({"sensor_code": SENSOR_CODE["soil_moisture"], "value": h, "quality": 0})
+                items.append({"sensor_code": SENSOR_CODE["air_temperature"], "value": t, "quality": 0})
+                items.append({"sensor_code": SENSOR_CODE["air_humidity"], "value": h, "quality": 0})
                 return
         except Exception as exc:
             print("[DHT] 读取失败", attempt + 1, exc)
-            time.sleep(0.3)
-    print("[DHT] 连续 3 次失败，跳过本次")
-
-
-def read_soil(items, ts):
-    try:
-        raw = soil_adc.read()
-        moisture = (SOIL_DRY_RAW - raw) * 100.0 / (SOIL_DRY_RAW - SOIL_WET_RAW)
-        moisture = max(0.0, min(100.0, moisture))
-        items.append({"sensor_code": SENSOR_CODE["soil_moisture"], "value": round(moisture, 2), "quality": 0})
-    except Exception as exc:
-        print("[土壤] 读取失败", exc)
+            if attempt == 0:
+                time.sleep(2)
+    print("[DHT] 连续 2 次失败，跳过本次")
 
 
 def read_light(items, ts):
@@ -300,23 +308,6 @@ def read_light(items, ts):
         items.append({"sensor_code": SENSOR_CODE["light"], "value": round(lux, 1), "quality": 0})
     except Exception as exc:
         print("[光照] 读取失败", exc)
-
-
-def read_ds18b20(items, ts):
-    if not ENABLE_DS18B20 or onewire is None:
-        return
-    try:
-        bus = onewire.OneWire(machine.Pin(DS18B20_PIN))
-        ds = ds18x20.DS18X20(bus)
-        roms = ds.scan()
-        if not roms:
-            return
-        ds.convert_temp()
-        time.sleep_ms(750)
-        value = ds.read_temp(roms[0])
-        items.append({"sensor_code": SENSOR_CODE["soil_temperature"], "value": round(value, 2), "quality": 0})
-    except Exception as exc:
-        print("[DS18B20] 读取失败", exc)
 
 
 buffer = []
@@ -329,9 +320,7 @@ def collect_once():
     ts = iso_time()
     items = []
     read_dht(items, ts)
-    read_soil(items, ts)
     read_light(items, ts)
-    read_ds18b20(items, ts)
     if not items:
         return
     seq += 1
@@ -390,21 +379,186 @@ def check_irrigation():
         active_task = None
 
 
+# ==================== 摄像头：OV2640 定时抓拍直传 ====================
+def camera_configured():
+    return (ENABLE_CAMERA and CAMERA_ID > 0 and bool(CAMERA_TOKEN)
+            and not str(CAMERA_TOKEN).startswith("paste-"))
+
+
+def init_camera():
+    if not camera_configured():
+        print("[CAM] 未配置 CAMERA_ID / CAMERA_TOKEN，跳过摄像头")
+        return None
+    if camera_sensor is None:
+        print("[CAM] 当前固件缺少 sensor 模块，跳过摄像头")
+        return None
+    try:
+        cam = camera_sensor.OV2640()
+        cam.reset()
+        cam.set_framesize(camera_sensor.QVGA)  # 320x240
+        try:
+            cam.set_quality(85)
+        except Exception:
+            pass
+        print("[OK] OV2640 初始化成功（QVGA 320x240）")
+        return cam
+    except Exception as exc:
+        print("[FAIL] OV2640 初始化失败:", repr(exc))
+        return None
+
+
+def read_file_bytes(path):
+    chunks = []
+    total = 0
+    with open(path, "rb") as fp:
+        while True:
+            chunk = fp.read(4096)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > MAX_JPEG_BYTES:
+                raise ValueError("JPEG 超过 MAX_JPEG_BYTES")
+            chunks.append(chunk)
+    return b"".join(chunks)
+
+
+def normalize_jpeg(value):
+    """兼容 bytes / bytearray / memoryview 以及部分图像对象的 to_bytes()。"""
+    if value is None:
+        return None
+    if isinstance(value, (bytes, bytearray, memoryview)):
+        return bytes(value)
+    for method_name in ("to_bytes", "jpeg", "compressed"):
+        method = getattr(value, method_name, None)
+        if callable(method):
+            try:
+                data = method()
+                if isinstance(data, (bytes, bytearray, memoryview)):
+                    return bytes(data)
+            except Exception:
+                pass
+    return None
+
+
+def capture_jpeg(cam):
+    """抓拍一帧并返回 JPEG bytes。"""
+    mode = CAPTURE_MODE.lower()
+    if mode not in ("auto", "snapshot", "capture"):
+        raise ValueError("CAPTURE_MODE 只能是 auto/snapshot/capture")
+
+    if mode in ("auto", "snapshot"):
+        try:
+            try:
+                os.remove(CAPTURE_PATH)
+            except OSError:
+                pass
+            result = cam.snapshot(CAPTURE_PATH)
+            data = read_file_bytes(CAPTURE_PATH)
+            if data:
+                return data
+            data = normalize_jpeg(result)
+            if data:
+                return data
+        except TypeError as exc:
+            print("[CAM] snapshot(path) 参数不兼容:", exc)
+        except Exception as exc:
+            print("[CAM] snapshot(path) 失败:", repr(exc))
+            if mode == "snapshot":
+                raise
+
+    if mode in ("auto", "capture"):
+        for method_name in ("capture", "snapshot"):
+            method = getattr(cam, method_name, None)
+            if not callable(method):
+                continue
+            try:
+                data = normalize_jpeg(method())
+                if data:
+                    return data
+            except TypeError as exc:
+                print("[CAM] %s() 需要参数: %s" % (method_name, exc))
+            except Exception as exc:
+                print("[CAM] %s() 失败: %r" % (method_name, exc))
+
+    raise RuntimeError("无法取得 JPEG，请检查 CAPTURE_MODE 与摄像头初始化日志")
+
+
+def upload_frame(data):
+    if not CAMERA_ID or CAMERA_ID <= 0:
+        raise ValueError("CAMERA_ID 还没填写")
+    if not CAMERA_TOKEN or str(CAMERA_TOKEN).startswith("paste-"):
+        raise ValueError("CAMERA_TOKEN 还没填写")
+    if len(data) > MAX_JPEG_BYTES:
+        raise ValueError("帧太大：%d 字节" % len(data))
+    if not data.startswith(b"\xff\xd8\xff"):
+        raise ValueError("不是 JPEG（文件头不是 FFD8FF）")
+
+    url = "%s/api/device/cameras/%d/frame" % (SERVER_URL.rstrip("/"), CAMERA_ID)
+    headers = {
+        "Content-Type": "image/jpeg",
+        "Authorization": "Bearer " + str(CAMERA_TOKEN),
+        "Content-Length": str(len(data)),
+    }
+    response = None
+    try:
+        try:
+            response = requests.post(url, data=data, headers=headers, timeout=CAMERA_HTTP_TIMEOUT)
+        except TypeError:
+            response = requests.post(url, data=data, headers=headers)
+        text = getattr(response, "text", "")
+        status_code = getattr(response, "status_code", 0)
+        if status_code != 200:
+            raise RuntimeError("HTTP %s %s" % (status_code, str(text)[:180]))
+        print("[CAM] 上传成功 %d bytes" % len(data))
+        return True
+    finally:
+        if response is not None:
+            try:
+                response.close()
+            except Exception:
+                pass
+
+
+def upload_camera_once(cam):
+    if cam is None or not wlan.isconnected():
+        return False
+    try:
+        data = capture_jpeg(cam)
+        if len(data) < JPEG_QUALIFY_MIN_BYTES:
+            raise RuntimeError("JPEG 只有 %d 字节" % len(data))
+        upload_frame(data)
+        return True
+    except Exception as exc:
+        print("[CAM] 抓拍/上传失败:", repr(exc))
+        return False
+
+
 def main():
     print("=" * 52)
-    print("微农云智节点 {} 启动".format(NODE_SN))
+    print("微农云智单板节点 {} 启动".format(NODE_SN))
     print("服务器:", SERVER_URL)
+    print("GPIO: DHT22={} 光敏ADC={} 继电器={} RGB={}".format(
+        DHT_PIN, LIGHT_ADC_PIN, RELAY_PIN, RGB_PIN))
     print("=" * 52)
     relay_off()
+    cam = init_camera()
+    time.sleep(2)  # 给 DHT22 上电稳定时间；摄像头未启用时也保证首次采集可靠
     last_heartbeat = 0
     last_sample = 0
     last_command = 0
+    last_frame = 0
+    camera_ok = True
     last_gc = time.time()
     while True:
         if not wlan.isconnected():
             # 断网也继续采样并写缓存，恢复后按 seq 补传
             connect_wifi()
         now = time.time()
+        if cam is not None:
+            frame_interval = CAMERA_UPLOAD_INTERVAL if camera_ok else CAMERA_RETRY_INTERVAL
+            if now - last_frame >= frame_interval:
+                camera_ok = upload_camera_once(cam)
+                last_frame = now
         if now - last_heartbeat >= HEARTBEAT_INTERVAL:
             send_heartbeat()
             last_heartbeat = now

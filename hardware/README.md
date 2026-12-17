@@ -1,87 +1,96 @@
-# 硬件端说明（ESP32-S3）
+# 硬件端说明（ESP32-S3 大板单板综合节点）
 
 本目录存放微农云智项目的 ESP32-S3 MicroPython 固件：
 
 ```text
 hardware/
-├── sensor/main.py          # 传感器节点固件
-├── camera/main.py          # 原网页 MJPEG 图传固件
-├── camera/upload_main.py   # ESP32 定时 JPEG 直传模板（不含真实 Token）
+├── sensor/main.py          # 普中大板单板综合固件（DHT22 + 光敏 + 继电器 + RGB + OV2640 直传）
+├── camera/main.py          # 原网页 MJPEG 图传固件（独立摄像头板/回退用）
+├── camera/upload_main.py   # 独立摄像头定时 JPEG 直传模板
 ├── camera/*.local.py       # 本机私有配置（已被 .gitignore 忽略）
 └── README.md               # 接线、烧录与接口说明
 ```
 
 | 文件 | 作用 | 运行方式 |
 |---|---|---|
-| `sensor/main.py` | 传感器节点：DHT11、土壤湿度、光照、继电器、断网缓存、指令轮询 | Thonny 上传到传感器板运行 |
-| `camera/main.py` | 原摄像头节点：OV2640 + ST7789 图传，提供 `/stream` 与 `/capture` | Thonny 上传到摄像头板运行 |
-| `camera/upload_main.py` | 直传节点：每 5 秒抓拍并 POST JPEG，无需电脑中转或 frp | 复制为 `upload_main.local.py`，填配置后在 Thonny 运行 |
+| `sensor/main.py` | 单板综合节点：DHT22 温湿度（同时映射空气/土壤两组展示）、光敏、继电器、RGB 状态灯、OV2640 每 5 秒抓拍直传、断网缓存、指令轮询 | Thonny 上传到普中 ESP32-S3 大板运行 |
+| `camera/main.py` | 原摄像头节点：OV2640 + ST7789 图传，提供 `/stream` 与 `/capture` | 仅独立摄像头板或回退时使用 |
+| `camera/upload_main.py` | 独立摄像头直传：每 5 秒抓拍并 POST JPEG | 仅独立摄像头板或调试时使用 |
 
-> 摄像头代码里的 `cam.stream()` 是阻塞式 HTTP 图传服务，不能和传感器采集循环跑在同一块板子上。
-> 推荐用两块 ESP32-S3：一块接传感器，一块接摄像头；只有一块板时，二选一烧录。
+> 当前演示使用同一块普中 ESP32-S3 AI 机器视觉大板：`sensor/main.py` 已把摄像头抓拍、遥测上报和继电器指令轮询合并在一个循环中。
+> 请勿在同一块板上再同时运行 `camera/main.py`（阻塞式 `cam.stream()`）或 `camera/upload_main.py`，否则会抢占摄像头和网络。
 
-## 1. 传感器节点接线
+## 1. 大板单板接线（普中 ESP32-S3 AI 机器视觉大板）
 
 | 模块 | 模块引脚 | ESP32-S3 |
 |---|---|---|
-| DHT11 温湿度 | VCC | 3V3 |
-| DHT11 温湿度 | DATA | GPIO13 |
-| DHT11 温湿度 | GND | GND |
-| 土壤湿度 | VCC | 3V3 |
-| 土壤湿度 | AO | GPIO4（ADC） |
-| 土壤湿度 | GND | GND |
-| 光照模块 | VCC | 3V3 |
-| 光照模块 | AO | GPIO5（ADC） |
-| 光照模块 | GND | GND |
-| 继电器/电磁阀 | IN | GPIO6 |
+| DHT22 温湿度 | VCC | 3V3（模块支持 3.3~5V） |
+| DHT22 温湿度 | DATA | GPIO4 |
+| DHT22 温湿度 | GND | GND |
+| 光敏传感器 | VCC | 3V3 |
+| 光敏传感器 | AO | GPIO5（ADC1_CH4） |
+| 光敏传感器 | GND | GND |
+| 继电器/电磁阀 | REL / IN | GPIO45 |
 | 继电器/电磁阀 | VCC | 5V |
 | 继电器/电磁阀 | GND | GND |
-| 板载 WS2812 | — | GPIO48（板载，无需接线） |
-| DS18B20（可选） | DQ | GPIO15（需 4.7k 上拉到 3V3） |
+| RGB 彩灯模块 | WS | GPIO16（如实际跳到其他脚，修改 `RGB_PIN`） |
+| OV2640 摄像头 | 板载 FPC 排线 | 无需外接杜邦线 |
 
 注意：
 
 - 所有传感器禁止接 5V 信号到 ESP32 引脚，只能接 3.3V 逻辑。
-- 继电器为低电平触发，代码中 `RELAY_ACTIVE_LOW = True`；如果模块是高电平触发，改为 `False`。
-- 土壤湿度是模拟量，必须按实际探头修改 `SOIL_DRY_RAW` 与 `SOIL_WET_RAW`：
-  - 探头放在空气中读一次 ADC，填入 `SOIL_DRY_RAW`；
-  - 探头浸在水中读一次 ADC，填入 `SOIL_WET_RAW`。
+- 光敏 AO 使用 GPIO5（ADC1 通道，Wi‑Fi 开启时仍可用）；GPIO4 作 DHT22 单总线数字脚。
+- DHT22 模块一般自带 10k 上拉；若使用裸传感器，需在 DATA 与 3V3 之间接 4.7k~10k 上拉电阻。
+- 当前接线已确认 GPIO4/5 可与板载摄像头固件共存；若更换其他摄像头固件或刷机，需重新核对引脚占用。
+- 继电器按课程大板接线 REL→GPIO45，代码默认低电平吸合（`RELAY_ACTIVE_LOW = True`）。首次上电先不接水泵/电磁阀负载，确认动作方向；若逻辑相反改为 `False`。
+- GPIO45 是 ESP32-S3 启动配置脚，上电时不要让外部电路把它强拉高；本板课程继电器接线已按板载设计使用该脚。
+- 土壤温湿度不再接真实土壤探头或 DS18B20：`sensor/main.py` 将 DHT22 的温度/湿度同时写入 `S-31/S-32`（土壤展示通道）和 `S-33/S-34`（空气通道）。`S-31/S-32` 属于 DHT22 替代演示值，不是真实土壤测量。
+- 光敏换算按 `LIGHT_MAX_LUX=100000` 线性折算，可按实际模块在代码顶部调整。
 
-## 2. 传感器节点配置与烧录
+## 2. 单板固件配置与烧录
 
 修改 `sensor/main.py` 顶部：
 
 ```python
 WIFI_SSID = "手机热点名称"        # 仅支持 2.4G
 WIFI_PASSWORD = "热点密码"
-SERVER_URL = "http://YOUR_SERVER_IP"   # 云服务器公网地址（走 nginx 80 端口）
+SERVER_URL = "http://8.210.39.250"     # 云服务器公网地址（走 nginx 80 端口）
 NODE_SN = "N-REAL"                   # 真实节点，属于 SMU微农园（farm_id=2）
 FARM_ID = 2
+
+# 摄像头定时直传：管理端“视频监控”新建/重置 ESP32 直传摄像头后复制
+ENABLE_CAMERA = True
+CAMERA_ID = 0                         # 示例：7
+CAMERA_TOKEN = "paste-upload-token-here"
 ```
 
 > 真实节点在 `SMU微农园` 下使用独立传感器编号 `S-31~S-35`（土壤温度/土壤湿度/空气温度/空气湿度/光照），由上一级 `SENSOR_CODE` 映射表配置，避免和 Computer微农园（N-01~N-03，S-01~S-14）数据混在一起。
+> 其中 `S-31/S-32` 由 DHT22 温度/湿度替代填充，仅用于展示；`S-33/S-34` 为 DHT22 真实空气温湿度。
 > 固件上报的测量项**不带 `ts`**，由服务器统一用当前时间入库，避免 ESP32 没有 RTC/NTP 导致时间戳变成 2000 年。
 
 步骤：
 
 1. 平台已完成部署时，确认已在服务器执行过一次分组初始化（`tools/setup_groups.py`），已注册 `Computer微农园` / `SMU微农园` 与 `N-REAL` 节点、`S-31~S-35` 传感器；本地开发时先启动 `app` 平台并执行同一脚本；
-2. 用 Thonny 打开 `hardware/sensor/main.py`，把顶部 `WIFI_SSID` / `WIFI_PASSWORD` 改为实际热点，`SERVER_URL` 填平台地址（如 `http://8.210.39.250`），保存到 ESP32-S3 根目录并运行；
-3. 串口看到 `[WiFi] 已连接` 和 `[上报] seq=... inserted=...` 即成功；
-4. 管理端切换到 `SMU微农园`，在“设备管理”中确认节点 `N-REAL` 在线；数据会直接进入统一环境监测大屏，无需在大屏切换农园；
-5. 管理端切换到 `SMU微农园`，在“灌溉控制”下发启动指令后，节点在 8 秒内轮询到指令并吸合继电器。
+2. 用 Thonny 打开 `hardware/sensor/main.py`，填写 `WIFI_SSID` / `WIFI_PASSWORD`、`SERVER_URL`、`CAMERA_ID`、`CAMERA_TOKEN`；不要把真实 Token 提交到 Git；
+3. 将 `sensor/main.py` 保存到设备根目录（可作为设备上的 `main.py`）后运行；确认设备上没有同时运行旧 `camera/main.py` 或 `camera/upload_main.py`；
+4. 串口应依次出现 WiFi 已连接、`[OK] OV2640 初始化成功（QVGA 320x240）`、`[CAM] 上传成功 ... bytes` 以及 `[上报] seq=... inserted=...`；
+5. 管理端切换到 `SMU微农园`，在“设备管理”中确认节点 `N-REAL` 在线；大屏应看到空气/土壤温湿度、光照和平台摄像头画面；
+6. 管理端切换到 `SMU微农园`，在“灌溉控制”下发启动指令后，节点在 8 秒内轮询到指令并吸合继电器；首次测试先不接水泵/电磁阀负载。
 
 节点行为：
 
-- 每 30 秒心跳，每 60 秒采集并上报；
-- 断网时最多缓存 120 批数据，恢复后按顺序补传；
+- 每 5 秒抓拍一帧并直传摄像头通道（失败后 10 秒重试，断网不积压图片）；
+- 每 30 秒心跳，每 60 秒采集并上报（DHT22 + 光照，共 5 项）；
+- 断网时最多缓存 120 批遥测数据，恢复后按顺序补传；
 - 灌溉到时自动关闭继电器并回执 `done`；
-- 板载 RGB：连接中蓝色慢闪，连上绿色闪一下，WiFi 失败红色。
+- 板载 RGB：WiFi 连接中蓝色慢闪，连上绿色闪一下，WiFi 失败红色。
+- 未填写 `CAMERA_ID/CAMERA_TOKEN` 时仍可运行传感器采集与继电器控制，只是跳过摄像头抓拍。
 
-## 3. 摄像头节点接线
+## 3. 摄像头说明（合并直传与独立摄像头回退）
 
-与课程“摄像头网页图传”实验一致：
+当前单板综合固件 `sensor/main.py` 已直接使用板载 OV2640 做定时 JPEG 直传，无需在这个固件之外再做接线，也没有打开 TFTLCD 显示。下面的 TFTLCD 接线表仅用于独立摄像头图传程序 `camera/main.py`（回退方案）：
 
-| TFTLCD / 摄像头 | ESP32-S3 |
+| TFTLCD（仅 `camera/main.py` 回退时） | ESP32-S3 |
 |---|---|
 | GND | GND |
 | VCC | 3V3 |
@@ -95,9 +104,9 @@ FARM_ID = 2
 | TP_CS | GPIO46 |
 | TP_PEN | GPIO2 |
 
-先确认开发板已烧录带 `sensor`、`lcd` 模块的摄像头固件，接线与普中课程示例一致。两种接入方式可以随时烧回切换：
+使用 `camera/main.py` 回退时，先确认开发板已烧录带 `sensor`、`lcd` 模块的摄像头固件，接线与普中课程示例一致。以下为独立摄像头节点或回退方案；单板综合固件已内置方式 A 的直传逻辑，无需运行 `camera/upload_main.py`：
 
-### 方式 A：ESP32 主动直传 JPEG（无需电脑/frp）
+### 方式 A：ESP32 主动直传 JPEG（独立摄像头板 / 调试）
 
 1. 平台管理端切换到 `SMU微农园` →“视频监控”→ 新建摄像头，接入模式选择“ESP32 定时直传 JPEG”；保存后复制 `CAMERA_ID` 和只显示一次的 `CAMERA_TOKEN`；
 2. 复制 `camera/upload_main.py` 为 `camera/upload_main.local.py`，填写 `WIFI_SSID`、`WIFI_PASSWORD`、`SERVER_BASE`、`CAMERA_ID`、`CAMERA_TOKEN`。`*.local.py` 已被 Git 忽略，不要把真实 Token 写回公共模板；
@@ -151,7 +160,8 @@ Windows 演示入口为仓库根目录 `启动明天演示.bat`，会检查并�
   "farm_id": 2,
   "seq": 12,
   "measurements": [
-    {"sensor_code": "S-32", "value": 55.2, "quality": 0},
+    {"sensor_code": "S-31", "value": 23.5, "quality": 0},
+    {"sensor_code": "S-32", "value": 61.0, "quality": 0},
     {"sensor_code": "S-33", "value": 23.5, "quality": 0},
     {"sensor_code": "S-34", "value": 61.0, "quality": 0},
     {"sensor_code": "S-35", "value": 32000, "quality": 0}

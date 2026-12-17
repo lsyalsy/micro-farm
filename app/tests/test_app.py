@@ -274,6 +274,77 @@ def test_management_unified_view(app, client):
     assert 'id="farmSel"' not in ops
 
 
+def test_screen_merges_farms_with_sensor_priority(app, client):
+    """大屏合并两个农园：传感器农园的新鲜数据优先，缺失指标回退电脑农园；视频为电脑 4 路 + 开发板 1 路。"""
+    con = dbx.connect(app.config)
+    try:
+        owner_id = con.execute("SELECT user_id FROM sys_user WHERE username='admin'").fetchone()[0]
+        farm_id = con.insert(
+            "INSERT INTO farm (farm_code, name, longitude, latitude, owner_id, is_public, status) "
+            "VALUES ('F-SENSOR', '传感器测试农园', 104.0, 30.0, ?, 1, 1)", (owner_id,))
+        gateway_id = con.insert(
+            "INSERT INTO gateway (gateway_sn, model, status, farm_id) VALUES ('GW-SENSOR', 'TEST', 0, ?)",
+            (farm_id,))
+        node_id = con.insert(
+            "INSERT INTO sensor_node (node_sn, node_type, location, status, gateway_id, farm_id) "
+            "VALUES ('N-SENSOR', 'test', '传感器测试位置', 0, ?, ?)", (gateway_id, farm_id))
+        sensor_id = con.insert(
+            "INSERT INTO sensor (sensor_code, measure_type, unit, range_min, range_max, "
+            "period_min, status, node_id) VALUES ('S-SENSOR-T', 'air_temperature', '℃', -10, 50, 5, 1, ?)",
+            (node_id,))
+        con.execute(
+            "INSERT INTO camera (farm_id, name, stream_url, resolution, status) "
+            "VALUES (?, '合并测试上传摄像头', '', 'TEST', 0)", (farm_id,))
+        con.execute(
+            "INSERT INTO camera (farm_id, name, stream_url, resolution, status) "
+            "VALUES (?, '合并测试流摄像头', 'http://127.0.0.1:9/stream', 'TEST', 0)", (farm_id,))
+        # 电脑农园（Farm 1）新鲜数据
+        ph = con.execute(
+            "SELECT s.sensor_id, s.node_id, n.farm_id FROM sensor s JOIN sensor_node n ON n.node_id=s.node_id "
+            "WHERE s.measure_type='soil_ph' LIMIT 1").fetchone()
+        air1 = con.execute(
+            "SELECT s.sensor_id, s.node_id, n.farm_id FROM sensor s JOIN sensor_node n ON n.node_id=s.node_id "
+            "WHERE s.measure_type='air_temperature' LIMIT 1").fetchone()
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        con.execute(
+            "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+            "VALUES ('merge-ph', ?, ?, ?, ?, 6.50, 'pH', 0)",
+            (ph["sensor_id"], ph["node_id"], ph["farm_id"], ts))
+        con.execute(
+            "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+            "VALUES ('merge-air1', ?, ?, ?, ?, 20.00, '℃', 0)",
+            (air1["sensor_id"], air1["node_id"], air1["farm_id"], ts))
+        # 传感器农园（Farm 2）同时存在 air_temperature，应优先被大屏采用
+        con.execute(
+            "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+            "VALUES ('merge-air2', ?, ?, ?, ?, 30.05, '℃', 0)",
+            (sensor_id, node_id, farm_id, ts))
+        con.execute(
+            "UPDATE sensor_node SET status=1, last_heartbeat=? WHERE node_id=? OR node_sn LIKE 'N-0%'",
+            (ts, node_id))
+        con.commit()
+    finally:
+        con.close()
+
+    unified = client.get("/api/screen/dashboard").get_json()
+    assert unified["fresh"] is True
+    assert unified["latest"]["air_temperature"]["value"] == 30.05
+    assert unified["latest"]["soil_ph"]["value"] == 6.5
+    air_points = unified["trends"]["air_temperature"]
+    assert any(p["value"] == 30.05 for p in air_points)
+    assert all(p["value"] != 20.0 for p in air_points)
+
+    screen_cams = client.get("/api/cameras?view=screen").get_json()["data"]
+    names = [c["name"] for c in screen_cams]
+    assert "合并测试上传摄像头" in names
+    assert "合并测试流摄像头" not in names
+    all_cams = client.get("/api/cameras").get_json()["data"]
+    assert any(c["name"] == "合并测试流摄像头" for c in all_cams)
+
+    page = client.get("/").get_data(as_text=True)
+    assert 'id="farmSelect"' not in page
+
+
 def test_history(client):
     login(client)
     res = client.get("/api/farms/1/history?metric=soil_moisture&hours=24")
