@@ -1,0 +1,938 @@
+{
+  "base": "http://127.0.0.1:5055",
+  "widths": [
+    "375",
+    "768",
+    "1440"
+  ],
+  "pages": {
+    "login-375": {
+      "innerWidth": 375,
+      "scrollWidth": 375,
+      "bodyScrollWidth": 375,
+      "overflowX": false,
+      "bootstrapCss": true,
+      "bootstrapJs": true,
+      "videoGridCols": null,
+      "cameraCards": 0,
+      "cameraCardWidths": [],
+      "canvases": [],
+      "tableWraps": [],
+      "screenshot": {
+        "width": 375,
+        "height": 812,
+        "bytes": 140243
+      }
+    },
+    "login-768": {
+      "innerWidth": 768,
+      "scrollWidth": 768,
+      "bodyScrollWidth": 768,
+      "overflowX": false,
+      "bootstrapCss": true,
+      "bootstrapJs": true,
+      "videoGridCols": null,
+      "cameraCards": 0,
+      "cameraCardWidths": [],
+      "canvases": [],
+      "tableWraps": [],
+      "screenshot": {
+        "width": 768,
+        "height": 1024,
+        "bytes": 242035
+      }
+    },
+    "login-1440": {
+      "innerWidth": 1440,
+      "scrollWidth": 1440,
+      "bodyScrollWidth": 1440,
+      "overflowX": false,
+      "bootstrapCss": true,
+      "bootstrapJs": true,
+      "videoGridCols": null,
+      "cameraCards": 0,
+      "cameraCardWidths": [],
+      "canvases": [],
+      "tableWraps": [],
+      "screenshot": {
+        "width": 1440,
+        "height": 900,
+        "bytes": 344487
+      }
+    },
+    "dashboard-375": {
+      "innerWidth": 375,
+      "scrollWidth": 375,
+      "bodyScrollWidth": 375,
+      "overflowX": false,
+      "bootstrapCss": true,
+      "bootstrapJs": true,
+      "videoGridCols": null,
+      "cameraCards": 0,
+      "cameraCardWidths": [],
+      "canvases": [],
+      "tableWraps": [
+        {
+          "clientW": 325,
+          "scrollW": 640
+        },
+        {
+          "clientW": 0,
+          "scrollW": 0
+        },
+        {
+          "clientW": 0,
+          "scrollW": 0
+        }
+      ],
+      "screenshot": {
+        "width": 375,
+        "height": 1503,
+        "bytes": 323110
+      }
+    },
+    "dashboard-768": {
+      "innerWidth": 768,
+      "scrollWidth": 768,
+      "bodyScrollWidth": 768,
+      "overflowX": false,
+      "bootstrapCss": true,
+      "bootstrapJs": true,
+      "videoGridCols": null,
+      "cameraCards": 0,
+      "cameraCardWidths": [],
+      "canvases": [],
+      "tableWraps": [
+        {
+          "clientW": 702,
+          "scrollW": 702
+        },
+        {
+          "clientW": 0,
+          "scrollW": 0
+        },
+        {
+          "clientW": 0,
+          "scrollW": 0
+        }
+      ],
+      "screenshot": {
+        "width": 768,
+        "height": 1667,
+        "bytes": 595489
+      }
+    },
+    "dashboard-1440": {
+      "innerWidth": 1440,
+      "scrollWidth": 1440,
+      "bodyScrollWidth": 1440,
+      "overflowX": false,
+      "bootstrapCss": true,
+      "bootstrapJs": true,
+      "videoGridCols": null,
+      "cameraCards": 0,
+      "cameraCardWidths": [],
+      "canvases": [],
+      "tableWraps": [
+        {
+          "clientW": 1112,
+          "scrollW": 1112
+        },
+        {
+          "clientW": 0,
+          "scrollW": 0
+        },
+        {
+          "clientW": 0,
+          "scrollW": 0
+        }
+      ],
+      "screenshot": {
+        "width": 1440,
+        "height": 900,
+        "bytes": 535060
+      }
+    },
+    "dashboard-data-375": {
+      "innerWidth": 375,
+      "scrollWidth": 375,
+      "bodyScrollWidth": 375,
+      "overflowX": false,
+      "bootstrapCss": true,
+      "bootstrapJs": true,
+      "videoGridCols": null,
+      "cameraCards": 0,
+      "cameraCardWidths": [],
+      "canvases": [
+        {
+          "id": "historyChart",
+          "cssW": 325,
+          "cssH": 200,
+          "attrW": 650,
+          "attrH": 400,
+          "parentW": 351,
+          "overflow": false
+        },
+        {
+          "id": "miniAir",
+          "cssW": 321,
+          "cssH": 160,
+          "attrW": 642,
+          "attrH": 320,
+          "parentW": 351,
+          "overflow": false
+        },
+        {
+          "id": "miniSoil",
+          "cssW": 321,
+          "cssH": 160,
+          "attrW": 642,
+          "attrH": 320,
+          "parentW": 351,
+          "overflow": false
+        },
+        {
+          "id": "miniLight",
+          "cssW": 321,
+          "cssH": 160,
+          "attrW": 642,
+          "attrH": 320,
+          "parentW": 351,
+          "overflow": false
+        },
+        {
+          "id": "miniWind",
+          "cssW": 321,
+          "cssH": 160,
+          "attrW": 642,
+          "attrH": 320,
+          "parentW": 351,
+          "overflow": false
+        },
+        {
+          "id": "miniPh",
+          "cssW": 321,
+          "cssH": 160,
+          "attrW": 642,
+          "attrH": 320,
+          "parentW": 351,
+          "overflow": false
+        },
+        {
+          "id": "miniNpk",
+          "cssW": 321,
+          "cssH": 160,
+          "attrW": 642,
+          "attrH": 320,
+          "parentW": 351,
+          "overflow": false
+        },
+        {
+          "id": "miniRadar",
+          "cssW": 321,
+          "cssH": 160,
+          "attrW": 642,
+          "attrH": 320,
+          "parentW": 351,
+          "overflow": false
+        },
+        {
+          "id": "miniRain",
+          "cssW": 321,
+          "cssH": 160,
+          "attrW": 642,
+          "attrH": 320,
+          "parentW": 351,
+          "overflow": false
+        },
+        {
+          "id": "miniTempGauge",
+          "cssW": 321,
+          "cssH": 180,
+          "attrW": 642,
+          "attrH": 360,
+          "parentW": 351,
+          "overflow": false
+        },
+        {
+          "id": "miniSoilGauge",
+          "cssW": 321,
+          "cssH": 180,
+          "attrW": 642,
+          "attrH": 360,
+          "parentW": 351,
+          "overflow": false
+        }
+      ],
+      "tableWraps": [
+        {
+          "clientW": 0,
+          "scrollW": 0
+        },
+        {
+          "clientW": 0,
+          "scrollW": 0
+        },
+        {
+          "clientW": 0,
+          "scrollW": 0
+        }
+      ],
+      "screenshot": {
+        "width": 375,
+        "height": 3225,
+        "bytes": 714189
+      }
+    },
+    "dashboard-data-768": {
+      "innerWidth": 768,
+      "scrollWidth": 768,
+      "bodyScrollWidth": 768,
+      "overflowX": false,
+      "bootstrapCss": true,
+      "bootstrapJs": true,
+      "videoGridCols": null,
+      "cameraCards": 0,
+      "cameraCardWidths": [],
+      "canvases": [
+        {
+          "id": "historyChart",
+          "cssW": 702,
+          "cssH": 260,
+          "attrW": 1404,
+          "attrH": 520,
+          "parentW": 736,
+          "overflow": false
+        },
+        {
+          "id": "miniAir",
+          "cssW": 331,
+          "cssH": 145,
+          "attrW": 662,
+          "attrH": 290,
+          "parentW": 361,
+          "overflow": false
+        },
+        {
+          "id": "miniSoil",
+          "cssW": 331,
+          "cssH": 145,
+          "attrW": 662,
+          "attrH": 290,
+          "parentW": 361,
+          "overflow": false
+        },
+        {
+          "id": "miniLight",
+          "cssW": 331,
+          "cssH": 145,
+          "attrW": 662,
+          "attrH": 290,
+          "parentW": 361,
+          "overflow": false
+        },
+        {
+          "id": "miniWind",
+          "cssW": 331,
+          "cssH": 145,
+          "attrW": 662,
+          "attrH": 290,
+          "parentW": 361,
+          "overflow": false
+        },
+        {
+          "id": "miniPh",
+          "cssW": 331,
+          "cssH": 145,
+          "attrW": 662,
+          "attrH": 290,
+          "parentW": 361,
+          "overflow": false
+        },
+        {
+          "id": "miniNpk",
+          "cssW": 331,
+          "cssH": 145,
+          "attrW": 662,
+          "attrH": 290,
+          "parentW": 361,
+          "overflow": false
+        },
+        {
+          "id": "miniRadar",
+          "cssW": 331,
+          "cssH": 145,
+          "attrW": 662,
+          "attrH": 290,
+          "parentW": 361,
+          "overflow": false
+        },
+        {
+          "id": "miniRain",
+          "cssW": 331,
+          "cssH": 145,
+          "attrW": 662,
+          "attrH": 290,
+          "parentW": 361,
+          "overflow": false
+        },
+        {
+          "id": "miniTempGauge",
+          "cssW": 331,
+          "cssH": 165,
+          "attrW": 662,
+          "attrH": 330,
+          "parentW": 361,
+          "overflow": false
+        },
+        {
+          "id": "miniSoilGauge",
+          "cssW": 331,
+          "cssH": 165,
+          "attrW": 662,
+          "attrH": 330,
+          "parentW": 361,
+          "overflow": false
+        }
+      ],
+      "tableWraps": [
+        {
+          "clientW": 0,
+          "scrollW": 0
+        },
+        {
+          "clientW": 0,
+          "scrollW": 0
+        },
+        {
+          "clientW": 0,
+          "scrollW": 0
+        }
+      ],
+      "screenshot": {
+        "width": 768,
+        "height": 1912,
+        "bytes": 738826
+      }
+    },
+    "dashboard-data-1440": {
+      "innerWidth": 1440,
+      "scrollWidth": 1440,
+      "bodyScrollWidth": 1440,
+      "overflowX": false,
+      "bootstrapCss": true,
+      "bootstrapJs": true,
+      "videoGridCols": null,
+      "cameraCards": 0,
+      "cameraCardWidths": [],
+      "canvases": [
+        {
+          "id": "historyChart",
+          "cssW": 1112,
+          "cssH": 260,
+          "attrW": 2224,
+          "attrH": 520,
+          "parentW": 1146,
+          "overflow": false
+        },
+        {
+          "id": "miniAir",
+          "cssW": 343,
+          "cssH": 145,
+          "attrW": 685,
+          "attrH": 290,
+          "parentW": 373,
+          "overflow": false
+        },
+        {
+          "id": "miniSoil",
+          "cssW": 343,
+          "cssH": 145,
+          "attrW": 685,
+          "attrH": 290,
+          "parentW": 373,
+          "overflow": false
+        },
+        {
+          "id": "miniLight",
+          "cssW": 343,
+          "cssH": 145,
+          "attrW": 685,
+          "attrH": 290,
+          "parentW": 373,
+          "overflow": false
+        },
+        {
+          "id": "miniWind",
+          "cssW": 343,
+          "cssH": 145,
+          "attrW": 685,
+          "attrH": 290,
+          "parentW": 373,
+          "overflow": false
+        },
+        {
+          "id": "miniPh",
+          "cssW": 343,
+          "cssH": 145,
+          "attrW": 685,
+          "attrH": 290,
+          "parentW": 373,
+          "overflow": false
+        },
+        {
+          "id": "miniNpk",
+          "cssW": 343,
+          "cssH": 145,
+          "attrW": 685,
+          "attrH": 290,
+          "parentW": 373,
+          "overflow": false
+        },
+        {
+          "id": "miniRadar",
+          "cssW": 343,
+          "cssH": 145,
+          "attrW": 685,
+          "attrH": 290,
+          "parentW": 373,
+          "overflow": false
+        },
+        {
+          "id": "miniRain",
+          "cssW": 343,
+          "cssH": 145,
+          "attrW": 685,
+          "attrH": 290,
+          "parentW": 373,
+          "overflow": false
+        },
+        {
+          "id": "miniTempGauge",
+          "cssW": 343,
+          "cssH": 165,
+          "attrW": 685,
+          "attrH": 330,
+          "parentW": 373,
+          "overflow": false
+        },
+        {
+          "id": "miniSoilGauge",
+          "cssW": 343,
+          "cssH": 165,
+          "attrW": 685,
+          "attrH": 330,
+          "parentW": 373,
+          "overflow": false
+        }
+      ],
+      "tableWraps": [
+        {
+          "clientW": 0,
+          "scrollW": 0
+        },
+        {
+          "clientW": 0,
+          "scrollW": 0
+        },
+        {
+          "clientW": 0,
+          "scrollW": 0
+        }
+      ],
+      "screenshot": {
+        "width": 1440,
+        "height": 900,
+        "bytes": 526214
+      }
+    },
+    "screen-375": {
+      "innerWidth": 375,
+      "scrollWidth": 375,
+      "bodyScrollWidth": 375,
+      "overflowX": false,
+      "bootstrapCss": true,
+      "bootstrapJs": true,
+      "videoGridCols": "341px",
+      "cameraCards": 4,
+      "cameraCardWidths": [
+        341
+      ],
+      "canvases": [
+        {
+          "id": "phChart",
+          "cssW": 353,
+          "cssH": 172,
+          "attrW": 706,
+          "attrH": 344,
+          "parentW": 355,
+          "overflow": false
+        },
+        {
+          "id": "soilChart",
+          "cssW": 170,
+          "cssH": 172,
+          "attrW": 339,
+          "attrH": 344,
+          "parentW": 172,
+          "overflow": false
+        },
+        {
+          "id": "metricBars",
+          "cssW": 170,
+          "cssH": 172,
+          "attrW": 339,
+          "attrH": 344,
+          "parentW": 172,
+          "overflow": false
+        },
+        {
+          "id": "radarChart",
+          "cssW": 353,
+          "cssH": 220,
+          "attrW": 706,
+          "attrH": 440,
+          "parentW": 355,
+          "overflow": false
+        },
+        {
+          "id": "airChart",
+          "cssW": 353,
+          "cssH": 184,
+          "attrW": 706,
+          "attrH": 368,
+          "parentW": 355,
+          "overflow": false
+        },
+        {
+          "id": "lightChart",
+          "cssW": 353,
+          "cssH": 184,
+          "attrW": 706,
+          "attrH": 368,
+          "parentW": 355,
+          "overflow": false
+        },
+        {
+          "id": "rainChart",
+          "cssW": 353,
+          "cssH": 184,
+          "attrW": 706,
+          "attrH": 368,
+          "parentW": 355,
+          "overflow": false
+        },
+        {
+          "id": "windChart",
+          "cssW": 353,
+          "cssH": 168,
+          "attrW": 706,
+          "attrH": 336,
+          "parentW": 355,
+          "overflow": false
+        },
+        {
+          "id": "npkChart",
+          "cssW": 353,
+          "cssH": 168,
+          "attrW": 706,
+          "attrH": 336,
+          "parentW": 355,
+          "overflow": false
+        },
+        {
+          "id": "tempGauge",
+          "cssW": 353,
+          "cssH": 168,
+          "attrW": 706,
+          "attrH": 336,
+          "parentW": 355,
+          "overflow": false
+        },
+        {
+          "id": "soilGauge",
+          "cssW": 353,
+          "cssH": 168,
+          "attrW": 706,
+          "attrH": 336,
+          "parentW": 355,
+          "overflow": false
+        },
+        {
+          "id": "windCompass",
+          "cssW": 353,
+          "cssH": 168,
+          "attrW": 706,
+          "attrH": 336,
+          "parentW": 355,
+          "overflow": false
+        }
+      ],
+      "tableWraps": [],
+      "screenshot": {
+        "width": 375,
+        "height": 4871,
+        "bytes": 711577
+      }
+    },
+    "screen-768": {
+      "innerWidth": 768,
+      "scrollWidth": 768,
+      "bodyScrollWidth": 768,
+      "overflowX": false,
+      "bootstrapCss": true,
+      "bootstrapJs": true,
+      "videoGridCols": "354px 354px",
+      "cameraCards": 4,
+      "cameraCardWidths": [
+        354
+      ],
+      "canvases": [
+        {
+          "id": "phChart",
+          "cssW": 734,
+          "cssH": 210,
+          "attrW": 1468,
+          "attrH": 420,
+          "parentW": 736,
+          "overflow": false
+        },
+        {
+          "id": "soilChart",
+          "cssW": 360,
+          "cssH": 190,
+          "attrW": 720,
+          "attrH": 380,
+          "parentW": 362,
+          "overflow": false
+        },
+        {
+          "id": "metricBars",
+          "cssW": 360,
+          "cssH": 190,
+          "attrW": 720,
+          "attrH": 380,
+          "parentW": 362,
+          "overflow": false
+        },
+        {
+          "id": "radarChart",
+          "cssW": 361,
+          "cssH": 225,
+          "attrW": 722,
+          "attrH": 450,
+          "parentW": 363,
+          "overflow": false
+        },
+        {
+          "id": "airChart",
+          "cssW": 360,
+          "cssH": 200,
+          "attrW": 720,
+          "attrH": 400,
+          "parentW": 362,
+          "overflow": false
+        },
+        {
+          "id": "lightChart",
+          "cssW": 360,
+          "cssH": 200,
+          "attrW": 720,
+          "attrH": 400,
+          "parentW": 362,
+          "overflow": false
+        },
+        {
+          "id": "rainChart",
+          "cssW": 360,
+          "cssH": 200,
+          "attrW": 720,
+          "attrH": 400,
+          "parentW": 362,
+          "overflow": false
+        },
+        {
+          "id": "windChart",
+          "cssW": 360,
+          "cssH": 168,
+          "attrW": 720,
+          "attrH": 336,
+          "parentW": 362,
+          "overflow": false
+        },
+        {
+          "id": "npkChart",
+          "cssW": 360,
+          "cssH": 168,
+          "attrW": 720,
+          "attrH": 336,
+          "parentW": 362,
+          "overflow": false
+        },
+        {
+          "id": "tempGauge",
+          "cssW": 360,
+          "cssH": 168,
+          "attrW": 720,
+          "attrH": 336,
+          "parentW": 362,
+          "overflow": false
+        },
+        {
+          "id": "soilGauge",
+          "cssW": 360,
+          "cssH": 168,
+          "attrW": 720,
+          "attrH": 336,
+          "parentW": 362,
+          "overflow": false
+        },
+        {
+          "id": "windCompass",
+          "cssW": 360,
+          "cssH": 168,
+          "attrW": 720,
+          "attrH": 336,
+          "parentW": 362,
+          "overflow": false
+        }
+      ],
+      "tableWraps": [],
+      "screenshot": {
+        "width": 768,
+        "height": 3207,
+        "bytes": 622034
+      }
+    },
+    "screen-1440": {
+      "innerWidth": 1440,
+      "scrollWidth": 1430,
+      "bodyScrollWidth": 1430,
+      "overflowX": false,
+      "bootstrapCss": true,
+      "bootstrapJs": true,
+      "videoGridCols": "371px 371px",
+      "cameraCards": 4,
+      "cameraCardWidths": [
+        371
+      ],
+      "canvases": [
+        {
+          "id": "phChart",
+          "cssW": 778,
+          "cssH": 195,
+          "attrW": 1556,
+          "attrH": 390,
+          "parentW": 780,
+          "overflow": false
+        },
+        {
+          "id": "soilChart",
+          "cssW": 382,
+          "cssH": 144,
+          "attrW": 764,
+          "attrH": 287,
+          "parentW": 384,
+          "overflow": false
+        },
+        {
+          "id": "metricBars",
+          "cssW": 382,
+          "cssH": 144,
+          "attrW": 764,
+          "attrH": 287,
+          "parentW": 384,
+          "overflow": false
+        },
+        {
+          "id": "radarChart",
+          "cssW": 302,
+          "cssH": 212,
+          "attrW": 604,
+          "attrH": 424,
+          "parentW": 304,
+          "overflow": false
+        },
+        {
+          "id": "airChart",
+          "cssW": 456,
+          "cssH": 200,
+          "attrW": 912,
+          "attrH": 400,
+          "parentW": 458,
+          "overflow": false
+        },
+        {
+          "id": "lightChart",
+          "cssW": 456,
+          "cssH": 200,
+          "attrW": 912,
+          "attrH": 400,
+          "parentW": 458,
+          "overflow": false
+        },
+        {
+          "id": "rainChart",
+          "cssW": 456,
+          "cssH": 200,
+          "attrW": 912,
+          "attrH": 400,
+          "parentW": 458,
+          "overflow": false
+        },
+        {
+          "id": "windChart",
+          "cssW": 268,
+          "cssH": 168,
+          "attrW": 536,
+          "attrH": 336,
+          "parentW": 270,
+          "overflow": false
+        },
+        {
+          "id": "npkChart",
+          "cssW": 268,
+          "cssH": 168,
+          "attrW": 536,
+          "attrH": 336,
+          "parentW": 270,
+          "overflow": false
+        },
+        {
+          "id": "tempGauge",
+          "cssW": 268,
+          "cssH": 168,
+          "attrW": 536,
+          "attrH": 336,
+          "parentW": 270,
+          "overflow": false
+        },
+        {
+          "id": "soilGauge",
+          "cssW": 268,
+          "cssH": 168,
+          "attrW": 536,
+          "attrH": 336,
+          "parentW": 270,
+          "overflow": false
+        },
+        {
+          "id": "windCompass",
+          "cssW": 268,
+          "cssH": 168,
+          "attrW": 536,
+          "attrH": 336,
+          "parentW": 270,
+          "overflow": false
+        }
+      ],
+      "tableWraps": [],
+      "screenshot": {
+        "width": 1430,
+        "height": 1370,
+        "bytes": 649687
+      }
+    }
+  },
+  "errors": []
+}

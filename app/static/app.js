@@ -10,6 +10,9 @@ const state = {
   cameraSecrets: {},
   previewCamera: null,
   timer: null,
+  historyData: null,
+  historyHours: 24,
+  allHistoryData: null,
 };
 
 const VIEW_META = {
@@ -288,8 +291,8 @@ async function snapshotCamera(cameraId) {
 function setupCanvas(canvas) {
   const scale = Math.max(window.devicePixelRatio || 1, 2);
   const rect = canvas.getBoundingClientRect();
-  const w = Math.max(rect.width, 240);
-  const h = Math.max(rect.height, 160);
+  const w = Math.max(rect.width, 160);
+  const h = Math.max(rect.height, 120);
   canvas.width = Math.round(w * scale);
   canvas.height = Math.round(h * scale);
   const ctx = canvas.getContext("2d");
@@ -678,8 +681,18 @@ async function loadHistory() {
   $("chartTitle").textContent = `${selected}趋势`;
   const last = (d.points || []).slice(-1)[0];
   $("chartHint").textContent = last ? `最近更新 ${last.ts}` : "暂无数据";
+  state.historyData = d;
+  state.historyHours = hours;
+  state.allHistoryData = all;
   drawHistoryChart($("historyChart"), d.points || [], hours, $("chartType").value);
   renderAllCharts(all);
+}
+
+function redrawHistoryCharts() {
+  if (state.view !== "data" || !state.historyData) return;
+  const canvas = $("historyChart");
+  if (canvas) drawHistoryChart(canvas, state.historyData.points || [], state.historyHours, $("chartType").value);
+  if (state.allHistoryData) renderAllCharts(state.allHistoryData);
 }
 
 /* ------------------------------ 设备 ------------------------------ */
@@ -1242,6 +1255,20 @@ async function init() {
     }
   });
   window.addEventListener("pagehide", () => stopCameraFeeds());
+  window.addEventListener("resize", () => {
+    clearTimeout(window.__resizeTimer);
+    window.__resizeTimer = setTimeout(redrawHistoryCharts, 160);
+  });
+  if (window.ResizeObserver) {
+    const main = document.querySelector(".console-main");
+    if (main) {
+      const ro = new ResizeObserver(() => {
+        clearTimeout(window.__chartResizeTimer);
+        window.__chartResizeTimer = setTimeout(redrawHistoryCharts, 160);
+      });
+      ro.observe(main);
+    }
+  }
 }
 
 init().catch((err) => {

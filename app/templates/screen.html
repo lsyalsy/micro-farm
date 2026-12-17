@@ -2,9 +2,10 @@
 <html lang="zh-CN">
 <head>
 <meta charset="UTF-8">
-<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
 <title>微农云智 · 微农园环境监测数据大屏</title>
 <link rel="icon" type="image/svg+xml" href="{{ static_url('favicon.svg') }}">
+<link rel="stylesheet" href="{{ static_url('vendor/bootstrap/bootstrap.min.css') }}">
 <link rel="stylesheet" href="{{ static_url('screen.css') }}">
 </head>
 <body>
@@ -32,31 +33,41 @@
     <div class="top-right">
       <span class="live-pill" id="livePill"><i></i>实时监测</span>
       <div class="clock"><span id="clockTime">--:--:--</span><span id="clockDate">----</span></div>
-      <a id="authBtn" class="ghost-btn auth-btn" href="/login">登录</a>
+      <a id="authBtn" class="ghost-btn auth-btn btn btn-sm" href="/login">登录</a>
     </div>
   </header>
 
-  <section class="summary-row">
-    <article class="summary-card">
-      <div class="summary-icon temp"><svg><use href="#i-temp"></use></svg></div>
-      <div><p>近 1 小时均温</p><strong id="sumTemp">--</strong><em>℃</em></div>
-    </article>
-    <article class="summary-card">
-      <div class="summary-icon water"><svg><use href="#i-water"></use></svg></div>
-      <div><p>近 1 小时均湿</p><strong id="sumHumi">--</strong><em>%</em></div>
-    </article>
-    <article class="summary-card">
-      <div class="summary-icon device"><svg><use href="#i-device"></use></svg></div>
-      <div><p>在线设备</p><strong id="sumOnline">--</strong><em>台</em></div>
-    </article>
-    <article class="summary-card">
-      <div class="summary-icon rain"><svg><use href="#i-rain"></use></svg></div>
-      <div><p>近 24 小时降雨</p><strong id="sumRain">--</strong><em>mm</em></div>
-    </article>
-    <article class="summary-card">
-      <div class="summary-icon alarm"><svg><use href="#i-alarm"></use></svg></div>
-      <div><p>今日告警</p><strong id="sumAlarm">--</strong><em>条</em></div>
-    </article>
+  <section class="summary-row row row-cols-2 row-cols-sm-3 row-cols-lg-5 g-2 g-lg-3">
+    <div class="col">
+      <article class="summary-card">
+        <div class="summary-icon temp"><svg><use href="#i-temp"></use></svg></div>
+        <div><p>近 1 小时均温</p><strong id="sumTemp">--</strong><em>℃</em></div>
+      </article>
+    </div>
+    <div class="col">
+      <article class="summary-card">
+        <div class="summary-icon water"><svg><use href="#i-water"></use></svg></div>
+        <div><p>近 1 小时均湿</p><strong id="sumHumi">--</strong><em>%</em></div>
+      </article>
+    </div>
+    <div class="col">
+      <article class="summary-card">
+        <div class="summary-icon device"><svg><use href="#i-device"></use></svg></div>
+        <div><p>在线设备</p><strong id="sumOnline">--</strong><em>台</em></div>
+      </article>
+    </div>
+    <div class="col">
+      <article class="summary-card">
+        <div class="summary-icon rain"><svg><use href="#i-rain"></use></svg></div>
+        <div><p>近 24 小时降雨</p><strong id="sumRain">--</strong><em>mm</em></div>
+      </article>
+    </div>
+    <div class="col">
+      <article class="summary-card">
+        <div class="summary-icon alarm"><svg><use href="#i-alarm"></use></svg></div>
+        <div><p>今日告警</p><strong id="sumAlarm">--</strong><em>条</em></div>
+      </article>
+    </div>
   </section>
 
   <main class="main-grid">
@@ -166,6 +177,7 @@
 
   <div class="toast" id="toast"><span class="toast-dot"></span><div><b id="toastTitle">正常数据接入</b><p id="toastText">系统运行正常</p></div></div>
 </div>
+<script src="{{ static_url('vendor/bootstrap/bootstrap.bundle.min.js') }}"></script>
 <script src="{{ static_url('screen.js') }}"></script>
 </body>
 </html>
