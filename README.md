@@ -35,7 +35,7 @@ nginx（香港 ECS）→ gunicorn + Flask（127.0.0.1:8000）→ SQLite（/opt/m
 | 数据源 | 归属 | 节点与传感器 | 视频来源 |
 |---|---|---|---|
 | `Computer微农园`（Farm 1） | 电脑端模拟器 | 网关 `GW-001`，节点 `N-01 / N-02 / N-03`，传感器 `S-01~S-14` | 电脑本地视频（上传后自动解码为时间轴数据包） |
-| `SMU微农园`（Farm 2） | 真实 ESP32-S3 硬件 | 网关 `GW-REAL`，节点 `N-REAL`，传感器 `S-31~S-35`（土壤温度/土壤湿度/空气温度/空气湿度/光照） | ESP32 摄像头经电脑中转上报 |
+| `SMU微农园`（Farm 2） | 真实 ESP32-S3 硬件 | 网关 `GW-REAL`，节点 `N-REAL`，传感器 `S-31~S-35`（土壤温度/土壤湿度/空气温度/空气湿度/光照，其中土壤温湿度当前由 DHT22 替代演示） | ESP32 OV2640 定时 JPEG 直传，并保留电脑中转/直播通道 |
 
 大屏不显示农园切换器，默认使用统一数据视图；管理端的指标、设备、告警和摄像头仍可按 `farm_id` 隔离管理。
 
@@ -71,8 +71,8 @@ micro-farm/
 │   ├── tools/                # 模拟器、统一摄像头服务、分组初始化、frp 服务端模板
 │   └── deploy/               # systemd 与 nginx 部署配置模板
 ├── hardware/                 # ESP32-S3 MicroPython 固件
-│   ├── sensor/main.py        # 传感器节点（DHT11、土壤湿度、光照、DS18B20、继电器）
-│   ├── camera/main.py        # 摄像头节点（OV2640 + ST7789 网页图传）
+│   ├── sensor/main.py        # 普中大板单板综合节点：DHT22（GPIO4，含土壤替代展示）、光敏（GPIO5）、继电器（GPIO45）、RGB（GPIO16）、OV2640 定时直传
+│   ├── camera/main.py        # 独立摄像头回退（OV2640 + ST7789 网页图传）
 │   └── README.md             # 接线、烧录、协议与排错说明
 ├── simulator/                # 电脑端本地模拟软件（独立文件夹，可直接运行或打包分发）
 │   ├── 1-启动模拟器与本地视频.bat
@@ -151,8 +151,8 @@ $env:TEST_DB_BACKEND="sqlite"
 
 ## 硬件与本地模拟
 
-- **ESP32 传感器/执行器节点**：`hardware/sensor/main.py`，节点 `N-REAL`（`SMU微农园`，Farm 2），上报 `S-31~S-35`，继电器接 GPIO6；烧录前修改顶部 WiFi 账号密码，`SERVER_URL` 填云服务器地址
-- **ESP32 摄像头节点**：`hardware/camera/main.py`（OV2640 + ST7789），提供 `http://<IP>:81/stream` 与 `http://<IP>/capture`
+- **ESP32 大板单板综合节点**：`hardware/sensor/main.py`，普中 ESP32-S3 AI 机器视觉大板，节点 `N-REAL`（`SMU微农园`，Farm 2），上报 `S-31~S-35`；DHT22 接 GPIO4（S-31/S-32 为替代演示，S-33/S-34 为空气温湿度），光敏 AO 接 GPIO5，继电器 REL 接 GPIO45，RGB WS 接 GPIO16，OV2640 每 5 秒抓拍 JPEG 直传；烧录前在顶部填入本机 WiFi、`SERVER_URL`、`CAMERA_ID`、`CAMERA_TOKEN`（仓库只保留占位符）
+- **独立摄像头回退**：`hardware/camera/main.py`（OV2640 + ST7789），提供 `http://<IP>:81/stream` 与 `http://<IP>/capture`；单板综合固件运行时不要再同时运行该脚本
 - **接线、烧录与接口协议**：见 `hardware/README.md`
 - **电脑端模拟器（`simulator/` 文件夹，详见 [simulator/README.md](simulator/README.md)）**：
   - 双击 `1-启动模拟器与本地视频.bat`：启动模拟器面板（`http://127.0.0.1:8300`）与本地视频摄像头服务（`http://127.0.0.1:8200`）

@@ -64,6 +64,8 @@ CAMERA_ID = 0                         # 示例：7
 CAMERA_TOKEN = "paste-upload-token-here"
 ```
 
+> 仓库中的 `hardware/sensor/main.py` 顶部只保留占位符；烧录前请在本机填入实际 WiFi、`SERVER_URL`、`CAMERA_ID` 和 `CAMERA_TOKEN`，不要提交真实密码或 Token。
+
 > 真实节点在 `SMU微农园` 下使用独立传感器编号 `S-31~S-35`（土壤温度/土壤湿度/空气温度/空气湿度/光照），由上一级 `SENSOR_CODE` 映射表配置，避免和 Computer微农园（N-01~N-03，S-01~S-14）数据混在一起。
 > 其中 `S-31/S-32` 由 DHT22 温度/湿度替代填充，仅用于展示；`S-33/S-34` 为 DHT22 真实空气温湿度。
 > 固件上报的测量项**不带 `ts`**，由服务器统一用当前时间入库，避免 ESP32 没有 RTC/NTP 导致时间戳变成 2000 年。
@@ -71,8 +73,8 @@ CAMERA_TOKEN = "paste-upload-token-here"
 步骤：
 
 1. 平台已完成部署时，确认已在服务器执行过一次分组初始化（`tools/setup_groups.py`），已注册 `Computer微农园` / `SMU微农园` 与 `N-REAL` 节点、`S-31~S-35` 传感器；本地开发时先启动 `app` 平台并执行同一脚本；
-2. 用 Thonny 打开 `hardware/sensor/main.py`，填写 `WIFI_SSID` / `WIFI_PASSWORD`、`SERVER_URL`、`CAMERA_ID`、`CAMERA_TOKEN`；不要把真实 Token 提交到 Git；
-3. 将 `sensor/main.py` 保存到设备根目录（可作为设备上的 `main.py`）后运行；确认设备上没有同时运行旧 `camera/main.py` 或 `camera/upload_main.py`；
+2. 用 Thonny 打开 `hardware/sensor/main.py`，在本机填入 `WIFI_SSID` / `WIFI_PASSWORD`、`SERVER_URL`、`CAMERA_ID`、`CAMERA_TOKEN`；不要把真实密码或 Token 提交到 Git；
+3. 用 Thonny 将 `sensor/main.py` 保存到设备根目录并命名为 `main.py` 后运行；确认设备上没有同时运行旧 `camera/main.py` 或 `camera/upload_main.py`；
 4. 串口应依次出现 WiFi 已连接、`[OK] OV2640 初始化成功（QVGA 320x240）`、`[CAM] 上传成功 ... bytes` 以及 `[上报] seq=... inserted=...`；
 5. 管理端切换到 `SMU微农园`，在“设备管理”中确认节点 `N-REAL` 在线；大屏应看到空气/土壤温湿度、光照和平台摄像头画面；
 6. 管理端切换到 `SMU微农园`，在“灌溉控制”下发启动指令后，节点在 8 秒内轮询到指令并吸合继电器；首次测试先不接水泵/电磁阀负载。
@@ -135,7 +137,22 @@ CAMERA_TOKEN = "paste-upload-token-here"
 - 服务器 `microfarm-live.service`（127.0.0.1:8101）负责异步 ingest/broadcast，浏览器观看 `/live/stream/<id>`，不占用 gunicorn 视频线程；
 - 私有配置 `cameras.local.json`、`webcam.local.json` 含 Token，已被 `.gitignore` 忽略；公共模板只放 `cameras.example.json`。
 
-Windows 演示入口为仓库根目录 `启动明天演示.bat`，会检查并启动模拟器、frpc、USB 与 ESP32 中继。`start_relay.ps1` 只启动中继且避免重复进程。虚拟机中的 `microfarm-relay.service` 已配置但默认停止，避免与 Windows 同时抢占 ESP32；需要脱离 Windows 时先停止 Windows 的 `cameras.local.json` 转发，再在虚拟机执行 `systemctl --user start microfarm-relay`。
+Windows 演示入口为仓库根目录 `启动明天演示.bat`，会检查并启动模拟器、frpc、USB 与 ESP32 中继。`start_relay.ps1` 只启动中继且避免重复进程。虚拟机中的硬件 `microfarm-relay.service` 已停止并禁用（2026-12-17 起演示改用模拟器）。
+
+### 方式 D：Ubuntu 虚拟机独立运行模拟器（脱离 Windows）
+
+- 网络：VMware 桥接模式，VM 通过热点独立联网；当前地址 `10.220.56.179`（DHCP 可能变化，以 `ip -4 addr` 为准），SSH 用户 `lsy`。
+- 目录：`/home/lsy/microfarm-sim/`（模拟器、视频、frp）；Python 依赖为用户级安装的 `opencv-python-headless`、`numpy`。
+- 服务：`microfarm-sim.service`（遥测 + 8200–8203 视频）和 `microfarm-frpc.service`（四条视频 TCP 隧道），均已 `enable`；`loginctl` 的 `Linger=yes`，未登录桌面也会运行。
+- 常用命令：
+
+```bash
+systemctl --user status microfarm-sim microfarm-frpc
+systemctl --user restart microfarm-sim microfarm-frpc
+journalctl --user -u microfarm-sim -f
+```
+
+**虚拟机不等于内网穿透**：遥测、心跳、指令轮询由 VM 主动 HTTP 访问公网服务器，不需要 frp；云端通过 frp 的 `8200–8203` 端口回拉模拟视频，因此这 4 路视频仍依赖 frp。若以后把视频也改成主动推流，才可去掉 frp。Windows 与 VM 不要同时运行模拟器，否则会重复上报（按 `node_sn + sensor_code + ts` 去重）并争夺 frp 的远程端口；VM 已运行时，直接打开云端大屏即可，不必再执行 Windows 的启动脚本。
 
 2026-12-17 实测：课程 MicroPython 的 `cam.stream()` 约 5fps，`snapshot()` QVGA 约 2.6fps、QQVGA 约 4.4fps；USB 摄像头固定曝光 `-6`、480×270/JPEG60 后，云端观看约 30fps。ESP32 若要达到传感器标称的更高帧率，仍需匹配板级引脚的 ESP-IDF/Arduino 原生驱动，当前尚未替换 MicroPython 固件。
 
@@ -181,5 +198,6 @@ Windows 演示入口为仓库根目录 `启动明天演示.bat`，会检查并�
 - **直传连不上服务器**：确认热点可访问外网、`SERVER_BASE` 不带末尾路径，云端安全组已放行 80；不要填 `127.0.0.1`。
 - **原摄像头画面打不开**：先用浏览器直接访问 `http://<IP>:81/stream` 与 `http://<IP>/capture`；能看说明平台地址填错，不能看说明摄像头固件/接线问题。
 - **大屏看不到硬件数据**：确认已执行 `python tools/setup_groups.py`，节点 `N-REAL` 的 IP/热点能访问 `SERVER_URL`，并检查最近上报时间；统一大屏无需切换农园。
-- **土壤湿度一直是 0 或 100**：重新标定 `SOIL_DRY_RAW` / `SOIL_WET_RAW`。
-- **灌溉没有动作**：确认平台“灌溉控制”里任务状态为待执行，节点在线，继电器接线与高低电平配置正确。
+- **土壤温湿度看起来和空气温湿度一样**：这是当前单板的替代展示设计，`S-31/S-32` 使用 DHT22 数据，不是真实土壤测量。
+- **DHT22 读取失败**：确认 DATA→GPIO4、VCC/GND 及上拉电阻；DHT22 两次采集需间隔至少 2 秒。
+- **灌溉没有动作**：确认平台“灌溉控制”里任务状态为待执行，节点在线，继电器 REL→GPIO45 接线与 `RELAY_ACTIVE_LOW` 配置正确；首次测试先脱开负载判断继电器是否吸合。

@@ -60,8 +60,20 @@ def save_zone_map(m: dict) -> None:
 
 
 def pid_on_port(port: int):
-    """通过 PowerShell 找监听指定端口的 PID（找不到返回 None）。"""
+    """找监听指定端口的 PID；Windows 用 PowerShell，Linux/macOS 用 ss/fuser。"""
     try:
+        if os.name != "nt":
+            out = subprocess.run(
+                ["ss", "-ltnp", f"sport = :{int(port)}"],
+                capture_output=True, text=True, timeout=10)
+            match = re.search(r"pid=(\d+)", out.stdout or "")
+            if match:
+                return int(match.group(1))
+            out = subprocess.run(
+                ["fuser", f"{int(port)}/tcp"],
+                capture_output=True, text=True, timeout=10)
+            tokens = (out.stdout or "").strip().split()
+            return int(tokens[0]) if tokens and tokens[0].isdigit() else None
         out = subprocess.run(
             ["powershell", "-NoProfile", "-Command",
              f"(Get-NetTCPConnection -LocalPort {int(port)} -State Listen -ErrorAction SilentlyContinue "
@@ -81,20 +93,28 @@ def kill_zone_processes(port: int) -> int:
     导致"指派不生效"。这里按命令行匹配把所有旧实例都清掉。
     """
     try:
-        ps = (
-            "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
-            "Where-Object { $_.CommandLine -match 'camera_service' -and "
-            "$_.CommandLine -match '--listen\\s+{p}(\\s|$)' } | "
-            "ForEach-Object { $_.ProcessId }"
-        ).format(p=int(port))
-        out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                             capture_output=True, text=True, timeout=30)
         pids = set()
-        for token in (out.stdout or "").split():
-            if token.strip().isdigit():
-                pids.add(int(token))
+        if os.name != "nt":
+            out = subprocess.run(["pgrep", "-f", f"camera_service.*--listen[ =]{int(port)}( |$)"],
+                                 capture_output=True, text=True, timeout=10)
+            pids = {int(token) for token in (out.stdout or "").split() if token.strip().isdigit()}
+        else:
+            ps = (
+                "Get-CimInstance Win32_Process -Filter \"Name='python.exe'\" | "
+                "Where-Object { $_.CommandLine -match 'camera_service' -and "
+                "$_.CommandLine -match '--listen\\s+{p}(\\s|$)' } | "
+                "ForEach-Object { $_.ProcessId }"
+            ).format(p=int(port))
+            out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
+                                 capture_output=True, text=True, timeout=30)
+            for token in (out.stdout or "").split():
+                if token.strip().isdigit():
+                    pids.add(int(token))
         for pid in pids:
-            subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=15)
+            if os.name == "nt":
+                subprocess.run(["taskkill", "/F", "/PID", str(pid)], capture_output=True, timeout=15)
+            else:
+                subprocess.run(["kill", "-9", str(pid)], capture_output=True, timeout=10)
         if pids:
             time.sleep(1.0)
         return len(pids)
@@ -786,7 +806,10 @@ class PanelHandler(BaseHTTPRequestHandler):
                     old = pid_on_port(port)
                     if not old:
                         break
-                    subprocess.run(["taskkill", "/F", "/PID", str(old)], capture_output=True, timeout=10)
+                    if os.name == "nt":
+                        subprocess.run(["taskkill", "/F", "/PID", str(old)], capture_output=True, timeout=10)
+                    else:
+                        subprocess.run(["kill", "-9", str(old)], capture_output=True, timeout=10)
                     time.sleep(0.8)
                 if killed:
                     time.sleep(0.5)
