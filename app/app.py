@@ -1657,12 +1657,10 @@ def register_routes(app: Flask):
         return ok([dict(r) for r in rows])
 
     def screen_camera_rows():
-        """大屏统一视频：Computer 农园摄像头 + 1 路开发板上传摄像头。"""
+        """大屏统一视频：Computer 农园摄像头 + 开发板与 USB 等全部上传摄像头。"""
         rows = query("SELECT * FROM camera WHERE farm_id=1 ORDER BY camera_id")
-        dev = query_one(
-            "SELECT * FROM camera WHERE farm_id=2 AND source_type='upload' ORDER BY camera_id LIMIT 1")
-        if dev:
-            rows.append(dev)
+        rows.extend(query(
+            "SELECT * FROM camera WHERE farm_id=2 AND source_type='upload' ORDER BY camera_id"))
         return rows
 
     @app.get("/api/screen/dashboard")

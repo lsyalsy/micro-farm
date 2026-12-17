@@ -296,6 +296,9 @@ def test_screen_merges_farms_with_sensor_priority(app, client):
             "INSERT INTO camera (farm_id, name, stream_url, resolution, status, source_type) "
             "VALUES (?, '合并测试上传摄像头', '', 'TEST', 0, 'upload')", (farm_id,))
         con.execute(
+            "INSERT INTO camera (farm_id, name, stream_url, resolution, status, source_type) "
+            "VALUES (?, '合并测试电脑摄像头', '', 'TEST', 0, 'upload')", (farm_id,))
+        con.execute(
             "INSERT INTO camera (farm_id, name, stream_url, resolution, status) "
             "VALUES (?, '合并测试流摄像头', 'http://127.0.0.1:9/stream', 'TEST', 0)", (farm_id,))
         # 电脑农园（Farm 1）新鲜数据
@@ -337,6 +340,7 @@ def test_screen_merges_farms_with_sensor_priority(app, client):
     screen_cams = client.get("/api/cameras?view=screen").get_json()["data"]
     names = [c["name"] for c in screen_cams]
     assert "合并测试上传摄像头" in names
+    assert "合并测试电脑摄像头" in names
     assert "合并测试流摄像头" not in names
     all_cams = client.get("/api/cameras").get_json()["data"]
     assert any(c["name"] == "合并测试流摄像头" for c in all_cams)

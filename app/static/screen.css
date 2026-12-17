@@ -126,6 +126,7 @@ a.ghost-btn{text-decoration:none;display:inline-flex;align-items:center}
 .center{display:grid;grid-template-rows:1.5fr 1.28fr 1fr;gap:12px}
 .video-panel{min-height:0}
 .video-grid{flex:1;min-height:0;display:grid;grid-template-columns:1fr 1fr;grid-template-rows:1fr 1fr;gap:8px;padding:8px}
+.video-grid.cols-3{grid-template-columns:repeat(3,minmax(0,1fr));grid-template-rows:repeat(2,minmax(0,1fr))}
 .video-card{position:relative;margin:0;border-radius:8px;overflow:hidden;border:1px solid rgba(255,255,255,.08);min-height:0;background:#06191b;cursor:zoom-in;transition:border-color .18s}
 .video-card:hover{border-color:rgba(63,224,197,.4)}
 .cam-feed{width:100%;height:100%;object-fit:cover;display:block;opacity:0;transition:opacity .35s;filter:saturate(.95) brightness(.92)}

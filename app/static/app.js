@@ -77,7 +77,7 @@ async function loadMe() {
 async function loadOverview() {
   const [d, cams] = await Promise.all([
     api(`/api/farms/${state.farmId}/dashboard`),
-    api(`/api/cameras?farm_id=${state.farmId}`),
+    api("/api/cameras?view=screen"),
   ]);
   const map = {};
   (d.latest || []).forEach((r) => { map[r.measure_type] = r; });
@@ -105,7 +105,10 @@ async function loadOverview() {
     <td>${statusBadge(n.status === 1)}</td></tr>`).join("");
 
   state.cameras = cams;
-  state.previewCamera = cams.find((c) => c.configured) || cams[0] || null;
+  const configuredCams = cams.filter((c) => c.configured);
+  state.previewCamera = configuredCams.find((c) => c.online) || configuredCams[0] || cams[0] || null;
+  const onlineCams = cams.filter((c) => c.online).length;
+  if ($("camCount")) $("camCount").textContent = `${onlineCams}/${cams.length} 在线`;
   $("camName").textContent = state.previewCamera
     ? `${state.previewCamera.name} · ${state.previewCamera.resolution || ""}` : "--";
   mountCamera($("camPreview"), state.previewCamera, "overview");

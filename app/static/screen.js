@@ -149,11 +149,11 @@ function cameraTile(cam) {
   tile.className = "video-card";
   tile.dataset.id = cam.camera_id;
   const hint = !cam.configured ? "管理端配置视频流地址"
-    : (cam.source_type === "upload" ? "等待最新画面" : "等待摄像头画面");
+    : (cam.source_type === "upload" && !cam.live ? "等待最新画面" : "等待摄像头画面");
   tile.innerHTML = `
     <img class="cam-feed" alt="${esc(cam.name || "摄像头")}">
     <div class="cam-offline"><span><b>未连接</b><small>${hint}</small></span></div>
-    <span class="cam-tag">${cam.source_type === "upload" ? "定时画面" : (cam.resolution || "视频流")}</span>
+    <span class="cam-tag">${cam.live ? "实时直播" : (cam.source_type === "upload" ? "定时画面" : (cam.resolution || "视频流"))}</span>
     <figcaption><i></i>${cam.name}</figcaption>`;
   tile.addEventListener("click", () => {
     if (tile.classList.contains("online")) {
@@ -285,6 +285,7 @@ function updateCameraTile(cam) {
 
 function renderCameras(cams) {
   const grid = $("cameraGrid");
+  grid.classList.toggle("cols-3", cams.length > 4);
   const activeIds = new Set(cams.map((cam) => Number(cam.camera_id)));
   Array.from(grid.children).forEach((tile) => {
     if (!activeIds.has(Number(tile.dataset.id))) {
