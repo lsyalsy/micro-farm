@@ -285,7 +285,6 @@ function updateCameraTile(cam) {
 
 function renderCameras(cams) {
   const grid = $("cameraGrid");
-  grid.classList.toggle("cols-3", cams.length > 4);
   const activeIds = new Set(cams.map((cam) => Number(cam.camera_id)));
   Array.from(grid.children).forEach((tile) => {
     if (!activeIds.has(Number(tile.dataset.id))) {
