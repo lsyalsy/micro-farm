@@ -67,7 +67,7 @@ micro-farm/
 │   ├── requirements.txt
 │   ├── templates/            # login.html / dashboard.html / screen.html
 │   ├── static/               # 样式、脚本、favicon、离线封面与视频占位图
-│   ├── tests/                # pytest 用例（88 条，含模拟器、多协议链路、UI 与部署校验）
+│   ├── tests/                # pytest 用例（89 条，含模拟器、多协议链路、UI 与部署校验）
 │   ├── tools/                # 分组初始化、frp 服务端模板（模拟器统一在 simulator/）
 │   └── deploy/               # systemd 与 nginx 部署配置模板
 ├── hardware/                 # ESP32-S3 MicroPython 固件
@@ -150,7 +150,7 @@ cd app
 & "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pytest -q tests
 ```
 
-当前 88 条用例（Windows 上 85 通过、3 个 Unix PTY 用例跳过），覆盖登录锁定、会话、RBAC、园区、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD 与地址规范化、用户删除规则、病虫害识别与审计，以及大屏离线摄像头清帧与设备/指标口径一致性、大屏只读与 N+1 查询合并/摄像头并发缓存冷却/历史查询合并性能回归、前端本地 Bootstrap 5/移动端适配、边缘网关 systemd 单元校验、模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API 和多协议链路（WiFi/ZigBee/LoRa/RS485）等场景。
+当前 89 条用例（Windows 上 86 通过、3 个 Unix PTY 用例跳过），覆盖登录锁定、会话、RBAC、园区、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD 与地址规范化、用户删除规则、病虫害识别与审计，以及大屏离线摄像头清帧与设备/指标口径一致性、大屏只读与 N+1 查询合并/摄像头并发缓存冷却/历史查询合并性能回归、前端本地 Bootstrap 5/移动端适配、边缘网关 systemd 单元校验、模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API 和多协议链路（WiFi/ZigBee/LoRa/RS485）等场景。
 
 ## 硬件与本地模拟
 

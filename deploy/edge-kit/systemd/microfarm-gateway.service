@@ -11,8 +11,8 @@ User=@RUN_USER@
 Group=@RUN_GROUP@
 WorkingDirectory=@KIT_DIR@/gateway
 Environment=PY=@PYTHON_BIN@
-Environment=GATEWAY_HOST=0.0.0.0
-Environment=GATEWAY_PORT=8080
+Environment=GATEWAY_LISTEN_HOST=0.0.0.0
+Environment=GATEWAY_LISTEN_PORT=8080
 ExecStart=@KIT_DIR@/gateway/run_gateway.sh
 Restart=on-failure
 RestartSec=3

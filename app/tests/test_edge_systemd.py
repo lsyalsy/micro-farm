@@ -79,3 +79,75 @@ def test_edge_kit_readme_systemd_sections():
     assert "journalctl -u microfarm-gateway" in readme
     assert "网络" in readme and "晚就绪" in readme
     assert "调试时可继续前台手动跑" in readme and "run_gateway.sh" in readme
+
+
+def _parse_unit_env(unit_text: str) -> dict:
+    env = {}
+    for line in unit_text.splitlines():
+        line = line.strip()
+        if line.startswith("Environment="):
+            key, _, value = line[len("Environment="):].partition("=")
+            env[key] = value
+    return env
+
+
+def test_rendered_gateway_unit_env_is_read_by_gateway(tmp_path, monkeypatch):
+    """渲染后的 systemd 环境变量名必须与 gateway.py ENV_MAP 一致，并高于 config.yaml。"""
+    import importlib.util
+    import re
+
+    systemd_dir = ROOT / "deploy" / "edge-kit" / "systemd"
+    unit_template = (systemd_dir / "microfarm-gateway.service").read_text(encoding="utf-8")
+    install_sh = (systemd_dir / "install_services.sh").read_text(encoding="utf-8")
+    # 模板中的每个占位符都必须由 install_services.sh 替换
+    placeholders = set(re.findall(r"@[A-Z_]+@", unit_template))
+    assert placeholders
+    for placeholder in placeholders:
+        assert placeholder in install_sh, f"install_services.sh 未处理占位符 {placeholder}"
+
+    rendered = (unit_template
+                .replace("@KIT_DIR@", str((ROOT / "deploy" / "edge-kit").resolve()))
+                .replace("@RUN_USER@", "edge")
+                .replace("@RUN_GROUP@", "edge")
+                .replace("@PYTHON_BIN@", "/usr/bin/python3"))
+    assert not re.findall(r"@[A-Z_]+@", rendered)
+    unit_env = _parse_unit_env(rendered)
+    assert unit_env["GATEWAY_LISTEN_HOST"] == "0.0.0.0"
+    assert unit_env["GATEWAY_LISTEN_PORT"] == "8080"
+    assert "GATEWAY_HOST" not in unit_env and "GATEWAY_PORT" not in unit_env
+
+    gateway_path = ROOT / "deploy" / "edge-kit" / "gateway" / "gateway.py"
+    spec = importlib.util.spec_from_file_location("edge_kit_gateway_under_test", gateway_path)
+    gateway = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(gateway)
+    # unit 注入的网关环境变量必须都能被程序识别（PY 仅由 run_gateway.sh 读取）
+    for key in unit_env:
+        if key == "PY":
+            continue
+        assert key in gateway.ENV_MAP, f"gateway.py 未读取 unit 环境变量 {key}"
+    assert {"GATEWAY_LISTEN_HOST", "GATEWAY_LISTEN_PORT"} <= set(gateway.ENV_MAP)
+
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(
+        "listen:\n"
+        "  host: 127.0.0.9\n"
+        "  port: 9999\n"
+        "cloud:\n"
+        "  base_url: http://127.0.0.1:9\n"
+        "storage:\n"
+        "  db_path: data/test-queue.db\n",
+        encoding="utf-8")
+    # 清理其他环境变量，确保只观察 unit 渲染出的环境变量效果
+    for key in gateway.ENV_MAP:
+        monkeypatch.delenv(key, raising=False)
+    # config.yaml 生效（优先级：默认值 < config.yaml）
+    file_cfg = gateway.merge_config(gateway.load_config_file(config_path))
+    assert file_cfg["listen"]["host"] == "127.0.0.9"
+    assert file_cfg["listen"]["port"] == 9999
+    # 注入 unit 渲染后的 Environment 行：环境变量覆盖 config.yaml
+    for key, value in unit_env.items():
+        monkeypatch.setenv(key, value)
+    merged = gateway.merge_config(gateway.load_config_file(config_path))
+    assert merged["listen"]["host"] == "0.0.0.0"
+    assert merged["listen"]["port"] == 8080
+    assert merged["cloud"]["base_url"] == "http://127.0.0.1:9"
