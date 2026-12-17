@@ -1,0 +1,47 @@
+# micro-farm 边缘网关配置（Ubuntu VM）
+# 优先级：内置默认值 < 本文件 < 环境变量(GATEWAY_*) < 命令行参数
+# 不安装 PyYAML 也能运行：内置解析器支持本文件的嵌套 key: value 与标量写法。
+# 修改后重启网关生效。
+
+listen:
+  # 用 0.0.0.0 才能让同一手机热点下的 Windows 模拟器访问
+  host: 0.0.0.0
+  port: 8080
+
+cloud:
+  # 香港服务器（设备主动出站，VM 不需要任何入站端口映射）
+  base_url: http://8.210.39.250
+  timeout_sec: 5
+
+  # 队列排水时每条之间的间隔（秒），避免补传瞬间打满热点上行
+  send_interval_sec: 0.02
+
+  # 其余设备接口（指令轮询 / 回执 / /api/cameras 等）是否直通转发到云端（不缓存）
+  passthrough: true
+  passthrough_timeout_sec: 4
+
+retry:
+  # 失败指数退避：base * 2^(attempts-1)，上限 max，另加 ±jitter 抖动
+  base_sec: 1
+  max_sec: 30
+  jitter: 0.1
+
+storage:
+  # 相对路径相对于 gateway/ 目录；SQLite 文件持久保存未送达消息
+  db_path: data/queue.db
+
+status:
+  # /api/queue 状态页默认展示的最近消息条数
+  recent_limit: 20
+
+# 对应的环境变量（示例）：
+#   GATEWAY_LISTEN_HOST=0.0.0.0
+#   GATEWAY_LISTEN_PORT=8080
+#   GATEWAY_CLOUD_URL=http://8.210.39.250
+#   GATEWAY_CLOUD_TIMEOUT=5
+#   GATEWAY_SEND_INTERVAL=0.02
+#   GATEWAY_PASSTHROUGH=true
+#   GATEWAY_DB_PATH=data/queue.db
+#   GATEWAY_RETRY_BASE=1
+#   GATEWAY_RETRY_MAX=30
+#   GATEWAY_RETRY_JITTER=0.1
