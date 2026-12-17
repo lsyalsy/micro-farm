@@ -25,6 +25,11 @@ DB_PATH = os.environ.get("DB_PATH", "/opt/microfarm/data/microfarm.db")
 UPLOAD_DIR = Path(os.environ.get("UPLOAD_DIR", "/opt/microfarm/uploads"))
 MAX_FRAME = int(os.environ.get("CAMERA_FRAME_MAX_BYTES", str(2 * 1024 * 1024)))
 MAX_BATCH = 8 * 1024 * 1024
+STREAM_FPS = max(1.0, min(30.0, float(os.environ.get("LIVE_STREAM_FPS", "25"))))
+STREAM_INTERVAL = 1.0 / STREAM_FPS
+# 保留约 0.5 秒突发缓冲；网络持续变慢时丢旧帧，避免延迟越积越大。
+STREAM_QUEUE_SIZE = max(8, int(os.environ.get("LIVE_QUEUE_SIZE", "16")))
+STREAM_MAX_BACKLOG = max(4, STREAM_QUEUE_SIZE // 2)
 
 
 class CameraState:
@@ -164,9 +169,10 @@ async def stream(request: web.Request) -> web.StreamResponse:
         "X-Stream-Mode": "async-broker",
     })
     await response.prepare(request)
-    queue: asyncio.Queue = asyncio.Queue(maxsize=2)
+    queue: asyncio.Queue = asyncio.Queue(maxsize=STREAM_QUEUE_SIZE)
     state.subscribers.add(queue)
     sequence = 0
+    next_slot = time.monotonic()
     try:
         while True:
             try:
@@ -175,6 +181,24 @@ async def stream(request: web.Request) -> web.StreamResponse:
                 break
             if seq <= sequence:
                 continue
+            # 批量 ingest 会一次到达多帧。按固定节拍写出，避免浏览器突发解码；
+            # 落后超过约 0.3 秒时跳到最新帧，优先实时性而不是补齐旧画面。
+            now = time.monotonic()
+            if queue.qsize() > STREAM_MAX_BACKLOG:
+                dropped = queue.qsize() - 1
+                for _ in range(dropped):
+                    try:
+                        seq, data = queue.get_nowait()
+                    except asyncio.QueueEmpty:
+                        break
+                next_slot = now
+            wait = next_slot - now
+            if wait > 0:
+                await asyncio.sleep(wait)
+                now = time.monotonic()
+            elif now - next_slot > STREAM_INTERVAL * STREAM_MAX_BACKLOG:
+                next_slot = now
+            next_slot = max(next_slot + STREAM_INTERVAL, now)
             sequence = seq
             header = (f"--{BOUNDARY}\r\nContent-Type: image/jpeg\r\n"
                       f"Content-Length: {len(data)}\r\n\r\n").encode()

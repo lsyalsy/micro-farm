@@ -231,6 +231,49 @@ def test_screen_unified_view_across_farms(app, client):
     assert 'id="farmHeading"' not in page
 
 
+def test_management_unified_view(app, client):
+    """登录后的管理接口默认汇总全部农园，页面不再出现农园切换与园区档案。"""
+    login(client)
+    con = dbx.connect(app.config)
+    try:
+        owner_id = con.execute("SELECT user_id FROM sys_user WHERE username='admin'").fetchone()[0]
+        farm_id = con.insert(
+            "INSERT INTO farm (farm_code, name, longitude, latitude, owner_id, is_public, status) "
+            "VALUES ('F-MGMT', '管理测试农园', 104.0, 30.0, ?, 1, 1)", (owner_id,))
+        gateway_id = con.insert(
+            "INSERT INTO gateway (gateway_sn, model, status, farm_id) VALUES ('GW-MGMT', 'TEST', 0, ?)",
+            (farm_id,))
+        con.insert(
+            "INSERT INTO sensor_node (node_sn, node_type, location, status, gateway_id, farm_id) "
+            "VALUES ('N-MGMT', 'test', '管理测试位置', 0, ?, ?)", (gateway_id, farm_id))
+        con.insert(
+            "INSERT INTO camera (farm_id, name, stream_url, resolution, status) "
+            "VALUES (?, '管理测试摄像头', '', 'TEST', 0)", (farm_id,))
+        con.commit()
+    finally:
+        con.close()
+
+    devices = client.get("/api/devices").get_json()["data"]
+    assert any(d["node_sn"] == "N-MGMT" for d in devices)
+    assert any(d["node_sn"] == "N-01" for d in devices)
+    devices_farm1 = client.get("/api/devices?farm_id=1").get_json()["data"]
+    assert all(d["node_sn"] != "N-MGMT" for d in devices_farm1)
+
+    cams = client.get("/api/cameras").get_json()["data"]
+    assert any(c["name"] == "管理测试摄像头" for c in cams)
+    assert len(client.get("/api/cameras?farm_id=0").get_json()["data"]) == len(cams)
+
+    overview = client.get("/api/farms/0/dashboard").get_json()["data"]
+    assert overview["total_nodes"] >= 4
+    assert overview["online"] >= 3
+
+    page = client.get("/dashboard").get_data(as_text=True)
+    assert 'id="farmSelect"' not in page
+    assert 'id="farmForm"' not in page
+    ops = client.get("/ops").get_data(as_text=True)
+    assert 'id="farmSel"' not in ops
+
+
 def test_history(client):
     login(client)
     res = client.get("/api/farms/1/history?metric=soil_moisture&hours=24")

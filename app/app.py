@@ -708,7 +708,7 @@ def get_weather(lat: float, lon: float, farm_id: int | None = None) -> dict:
     return payload
 
 
-def build_daily_report(farm_id: int, day: str) -> dict:
+def build_daily_report(farm_id: int | None, day: str) -> dict:
     try:
         d = date.fromisoformat(day)
     except ValueError:
@@ -716,12 +716,14 @@ def build_daily_report(farm_id: int, day: str) -> dict:
         day = d.isoformat()
     start = f"{day} 00:00:00"
     end = f"{(d + timedelta(days=1)).isoformat()} 00:00:00"
+    farm_sql = " AND r.farm_id=?" if farm_id is not None else ""
+    farm_args = (farm_id,) if farm_id is not None else ()
     rows = query(
         "SELECT s.sensor_code, s.measure_type, s.unit, COUNT(*) AS c, AVG(r.value) AS avg_v, "
         "MIN(r.value) AS min_v, MAX(r.value) AS max_v FROM reading r "
         "JOIN sensor s ON s.sensor_id=r.sensor_id "
-        "WHERE r.farm_id=? AND r.ts>=? AND r.ts<? AND r.quality<>2 GROUP BY s.sensor_code",
-        (farm_id, start, end))
+        "WHERE r.ts>=? AND r.ts<? AND r.quality<>2" + farm_sql + " GROUP BY s.sensor_code",
+        (start, end, *farm_args))
     sensors = []
     for r in rows:
         name = SCREEN_METRICS.get(r["measure_type"], (r["sensor_code"], r["unit"]))[0]
@@ -736,17 +738,18 @@ def build_daily_report(farm_id: int, day: str) -> dict:
         row = query_one(sql, args)
         return int(row["c"]) if row and row["c"] is not None else 0
 
-    total_read = one("SELECT COUNT(*) AS c FROM reading WHERE farm_id=? AND ts>=? AND ts<?",
-                     (farm_id, start, end))
-    alarm_new = one("SELECT COUNT(*) AS c FROM alarm WHERE farm_id=? AND created_at>=? AND created_at<?",
-                    (farm_id, start, end))
-    alarm_open = one("SELECT COUNT(*) AS c FROM alarm WHERE farm_id=? AND status=0", (farm_id,))
+    flat_sql = " AND farm_id=?" if farm_id is not None else ""
+    total_read = one("SELECT COUNT(*) AS c FROM reading WHERE ts>=? AND ts<?" + flat_sql,
+                     (start, end, *farm_args))
+    alarm_new = one("SELECT COUNT(*) AS c FROM alarm WHERE created_at>=? AND created_at<?" + flat_sql,
+                    (start, end, *farm_args))
+    alarm_open = one("SELECT COUNT(*) AS c FROM alarm WHERE status=0" + flat_sql, farm_args)
     irr = query_one("SELECT COUNT(*) AS c, COALESCE(SUM(duration_sec),0) AS d FROM irrigation_task "
-                    "WHERE farm_id=? AND created_at>=? AND created_at<?", (farm_id, start, end))
-    rec = one("SELECT COUNT(*) AS c FROM farm_record WHERE farm_id=? AND recorded_at>=? AND recorded_at<?",
-              (farm_id, start, end))
-    rules = one("SELECT COUNT(*) AS c FROM auto_rule WHERE farm_id=? AND enabled=1", (farm_id,))
-    online = one("SELECT COUNT(*) AS c FROM sensor_node WHERE farm_id=? AND status=1", (farm_id,))
+                    "WHERE created_at>=? AND created_at<?" + flat_sql, (start, end, *farm_args))
+    rec = one("SELECT COUNT(*) AS c FROM farm_record WHERE recorded_at>=? AND recorded_at<?" + flat_sql,
+              (start, end, *farm_args))
+    rules = one("SELECT COUNT(*) AS c FROM auto_rule WHERE enabled=1" + flat_sql, farm_args)
+    online = one("SELECT COUNT(*) AS c FROM sensor_node WHERE status=1" + flat_sql, farm_args)
     return {
         "date": day,
         "summary": {
@@ -1151,6 +1154,16 @@ def register_routes(app: Flask):
     def bind_db():
         g.app = app
 
+    def optional_farm_id() -> int | None:
+        raw = request.args.get("farm_id")
+        if raw in (None, ""):
+            return None
+        try:
+            fid = int(raw)
+        except (TypeError, ValueError):
+            return None
+        return fid if fid > 0 else None
+
     @app.teardown_appcontext
     def close_db(exc):
         db = g.pop("db", None)
@@ -1475,26 +1488,36 @@ def register_routes(app: Flask):
     @app.get("/api/farms/<int:farm_id>/dashboard")
     @login_required
     def api_dashboard(farm_id):
-        farm = query_one("SELECT * FROM farm WHERE farm_id=? AND status=1", (farm_id,))
-        if not farm:
-            return fail(40401, "园区不存在", 404)
-        if not has_permission("user:manage") and farm["owner_id"] != session["user_id"] and not farm["is_public"]:
-            return fail(40301, "无权查看该园区", 403)
+        farm = None
+        if farm_id > 0:
+            farm = query_one("SELECT * FROM farm WHERE farm_id=? AND status=1", (farm_id,))
+            if not farm:
+                return fail(40401, "园区不存在", 404)
+            if not has_permission("user:manage") and farm["owner_id"] != session["user_id"] and not farm["is_public"]:
+                return fail(40301, "无权查看该园区", 403)
         cutoff = fresh_cutoff()
+        farm_sql = " AND r.farm_id=?" if farm_id > 0 else ""
+        farm_args = (farm_id,) if farm_id > 0 else ()
         latest = query(
             "SELECT s.measure_type, r.value, r.unit, r.ts FROM reading r "
             "JOIN sensor s ON s.sensor_id=r.sensor_id "
-            "WHERE r.farm_id=? AND r.quality<>2 AND r.ts>=? AND r.ts=(SELECT MAX(ts) FROM reading r2 "
-            "WHERE r2.sensor_id=r.sensor_id) ORDER BY s.sensor_id", (farm_id, cutoff))
-        nodes = query("SELECT status, COUNT(*) AS c FROM sensor_node WHERE farm_id=? GROUP BY status", (farm_id,))
+            "WHERE r.quality<>2 AND r.ts>=?" + farm_sql + " AND r.ts=(SELECT MAX(ts) FROM reading r2 "
+            "WHERE r2.sensor_id=r.sensor_id) ORDER BY s.sensor_id", (cutoff, *farm_args))
+        node_sql = " AND farm_id=?" if farm_id > 0 else ""
+        node_args = (farm_id,) if farm_id > 0 else ()
+        nodes = query("SELECT status, COUNT(*) AS c FROM sensor_node WHERE 1=1" + node_sql +
+                      " GROUP BY status", node_args)
         node_map = {r["status"]: r["c"] for r in nodes}
+        alarm_sql = " AND a.farm_id=?" if farm_id > 0 else ""
         alarms = query("SELECT a.*, n.node_sn FROM alarm a LEFT JOIN sensor_node n ON n.node_id=a.node_id "
-                       "WHERE a.farm_id=? ORDER BY a.created_at DESC LIMIT 8", (farm_id,))
-        return ok({"farm": dict(farm), "latest": [dict(r) for r in latest],
+                       "WHERE 1=1" + alarm_sql + " ORDER BY a.created_at DESC LIMIT 8", node_args)
+        open_sql = " AND farm_id=?" if farm_id > 0 else ""
+        return ok({"farm": dict(farm) if farm else {"farm_id": 0, "name": "微农园"},
+                   "latest": [dict(r) for r in latest],
                    "online": node_map.get(1, 0), "offline": node_map.get(2, 0),
                    "total_nodes": sum(node_map.values()),
-                   "open_alarms": query_one("SELECT COUNT(*) AS c FROM alarm WHERE farm_id=? AND status=0",
-                                            (farm_id,))["c"],
+                   "open_alarms": query_one("SELECT COUNT(*) AS c FROM alarm WHERE status=0" + open_sql,
+                                            node_args)["c"],
                    "alarms": [dict(r) for r in alarms]})
 
     @app.get("/api/farms/<int:farm_id>/history")
@@ -1512,16 +1535,18 @@ def register_routes(app: Flask):
             bucket = "substr(r.ts, 1, 13)"
         else:
             bucket = "substr(r.ts, 1, 10)"
+        farm_sql = " AND r.farm_id=?" if farm_id > 0 else ""
+        farm_args = [farm_id] if farm_id > 0 else []
         rows = query(
             f"SELECT MIN(r.ts) AS ts, ROUND(AVG(r.value),2) AS value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-            f"WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? AND r.quality<>2 "
-            f"GROUP BY {bucket} ORDER BY MIN(r.ts)", (farm_id, metric, since))
+            f"WHERE s.measure_type=? AND r.ts>=? AND r.quality<>2{farm_sql} "
+            f"GROUP BY {bucket} ORDER BY MIN(r.ts)", tuple([metric, since] + farm_args))
         stats = query_one(
             "SELECT ROUND(MIN(r.value),2) AS min_value, ROUND(MAX(r.value),2) AS max_value, "
             "ROUND(AVG(r.value),2) AS avg_value, COUNT(*) AS count FROM reading r "
             "JOIN sensor s ON s.sensor_id=r.sensor_id "
-            "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? AND r.quality<>2",
-            (farm_id, metric, since))
+            f"WHERE s.measure_type=? AND r.ts>=? AND r.quality<>2{farm_sql}",
+            tuple([metric, since] + farm_args))
         return ok({"metric": metric, "hours": hours, "points": [dict(r) for r in rows],
                    "stats": dict(stats) if stats else {}})
 
@@ -1543,17 +1568,19 @@ def register_routes(app: Flask):
         metrics["rainfall_hourly"] = ("小时降雨", "mm")
         series = {}
         latest = {}
+        farm_sql = " AND r.farm_id=?" if farm_id > 0 else ""
+        farm_args = [farm_id] if farm_id > 0 else []
         for metric, (name, unit) in metrics.items():
             rows = query(
                 f"SELECT MIN(r.ts) AS ts, ROUND(AVG(r.value),2) AS value FROM reading r "
                 f"JOIN sensor s ON s.sensor_id=r.sensor_id "
-                f"WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? AND r.quality<>2 "
-                f"GROUP BY {bucket} ORDER BY MIN(r.ts)", (farm_id, metric, since))
+                f"WHERE s.measure_type=? AND r.ts>=? AND r.quality<>2{farm_sql} "
+                f"GROUP BY {bucket} ORDER BY MIN(r.ts)", tuple([metric, since] + farm_args))
             series[metric] = {"name": name, "unit": unit, "points": [dict(r) for r in rows]}
             last = query_one(
                 "SELECT r.value, r.ts, s.unit FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE r.farm_id=? AND s.measure_type=? AND r.quality<>2 ORDER BY r.ts DESC LIMIT 1",
-                (farm_id, metric))
+                f"WHERE s.measure_type=? AND r.quality<>2{farm_sql} ORDER BY r.ts DESC LIMIT 1",
+                tuple([metric] + farm_args))
             latest[metric] = {"name": name, "unit": last["unit"] if last else unit,
                               "value": round(last["value"], 2) if last else None,
                               "ts": last["ts"] if last else None}
@@ -1571,26 +1598,30 @@ def register_routes(app: Flask):
     @app.get("/api/export/history.csv")
     @require_permission("data:export")
     def export_history_csv():
-        farm_id = request.args.get("farm_id", 1, type=int)
+        farm_id = optional_farm_id()
         metric = request.args.get("metric", "soil_moisture")
         hours = min(max(request.args.get("hours", 24, type=int), 1), 720)
         since = (datetime.now() - timedelta(hours=hours)).isoformat(sep=" ")
+        farm_sql = " AND r.farm_id=?" if farm_id is not None else ""
+        farm_args = [farm_id] if farm_id is not None else []
         rows = query(
             "SELECT MIN(r.ts), ROUND(AVG(r.value),2), s.unit FROM reading r "
             "JOIN sensor s ON s.sensor_id=r.sensor_id "
-            "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? AND r.quality<>2 "
+            f"WHERE s.measure_type=? AND r.ts>=? AND r.quality<>2{farm_sql} "
             "GROUP BY substr(r.ts, 1, 13), s.unit ORDER BY MIN(r.ts)",
-            (farm_id, metric, since))
+            tuple([metric, since] + farm_args))
         return csv_response(f"history_{metric}_{hours}h.csv", ["时间", "数值", "单位"],
                             [[r[0], r[1], r[2]] for r in rows])
 
     @app.get("/api/export/alarms.csv")
     @require_permission("data:export")
     def export_alarms_csv():
-        farm_id = request.args.get("farm_id", 1, type=int)
+        farm_id = optional_farm_id()
+        farm_sql = " AND a.farm_id=?" if farm_id is not None else ""
         rows = query("SELECT a.created_at, a.alarm_type, a.level, a.current_value, a.status, a.message, n.node_sn "
                      "FROM alarm a LEFT JOIN sensor_node n ON n.node_id=a.node_id "
-                     "WHERE a.farm_id=? ORDER BY a.created_at DESC LIMIT 1000", (farm_id,))
+                     f"WHERE 1=1{farm_sql} ORDER BY a.created_at DESC LIMIT 1000",
+                     (farm_id,) if farm_id is not None else ())
         return csv_response("alarms.csv", ["时间", "类型", "等级", "当前值", "状态", "内容", "节点"],
                             [[r[0], r[1], r[2], r[3], "待处理" if r[4] == 0 else ("已确认" if r[4] == 1 else "已关闭"),
                               r[5], r[6]] for r in rows])
@@ -1752,7 +1783,7 @@ def register_routes(app: Flask):
         farm_id = request.args.get("farm_id", type=int)
         if raw_farm_id is not None and farm_id is None:
             return fail(42201, "farm_id 必须为整数", 422)
-        if farm_id is None:
+        if raw_farm_id in (None, "") or (farm_id or 0) <= 0:
             rows = query(
                 "SELECT * FROM camera WHERE farm_id IN "
                 "(SELECT farm_id FROM farm WHERE status=1 AND is_public=1) ORDER BY camera_id")
@@ -2238,18 +2269,22 @@ def register_routes(app: Flask):
     @login_required
     def api_devices():
         mark_stale_devices_offline()
-        farm_id = request.args.get("farm_id", 1, type=int)
+        farm_id = optional_farm_id()
+        farm_sql = " AND n.farm_id=?" if farm_id is not None else ""
         rows = query("SELECT n.*, g.gateway_sn, g.status AS gateway_status FROM sensor_node n "
                      "JOIN gateway g ON g.gateway_id=n.gateway_id "
-                     "WHERE n.farm_id=? ORDER BY n.node_id", (farm_id,))
+                     "WHERE 1=1" + farm_sql + " ORDER BY n.node_id",
+                     (farm_id,) if farm_id is not None else ())
         return ok([dict(r) for r in rows])
 
     @app.get("/api/gateways")
     @login_required
     def api_gateways():
         mark_stale_devices_offline()
-        farm_id = request.args.get("farm_id", 1, type=int)
-        rows = query("SELECT * FROM gateway WHERE farm_id=? ORDER BY gateway_id", (farm_id,))
+        farm_id = optional_farm_id()
+        farm_sql = " AND farm_id=?" if farm_id is not None else ""
+        rows = query("SELECT * FROM gateway WHERE 1=1" + farm_sql + " ORDER BY gateway_id",
+                     (farm_id,) if farm_id is not None else ())
         return ok([dict(r) for r in rows])
 
     @app.post("/api/devices")
@@ -2300,10 +2335,11 @@ def register_routes(app: Flask):
     @app.get("/api/sensors")
     @login_required
     def api_sensors():
-        farm_id = request.args.get("farm_id", 1, type=int)
+        farm_id = optional_farm_id()
+        farm_sql = " AND n.farm_id=?" if farm_id is not None else ""
         rows = query("SELECT s.*, n.node_sn, n.location FROM sensor s "
-                     "JOIN sensor_node n ON n.node_id=s.node_id WHERE n.farm_id=? ORDER BY s.sensor_id",
-                     (farm_id,))
+                     "JOIN sensor_node n ON n.node_id=s.node_id WHERE 1=1" + farm_sql +
+                     " ORDER BY s.sensor_id", (farm_id,) if farm_id is not None else ())
         return ok([dict(r) for r in rows])
 
     @app.put("/api/sensors/<int:sensor_id>")
@@ -2442,7 +2478,7 @@ def register_routes(app: Flask):
         task_id = execute(
             "INSERT INTO irrigation_task (farm_id, gateway_id, action, duration_sec, operator_id, status, nonce, started_at) "
             "VALUES (?,?,?,?,?,?,?,?)",
-            (int(body.get("farm_id", 1)), gateway["gateway_id"], action, int(body.get("duration", 300)),
+            (gateway["farm_id"], gateway["gateway_id"], action, int(body.get("duration", 300)),
              session["user_id"], 0, nonce, None))
         audit("IRRIGATION_CONTROL", "gateway", str(gateway["gateway_id"]), detail=f"{action} {nonce}")
         return ok({"task_id": task_id, "status": "待设备执行"})
@@ -2450,12 +2486,14 @@ def register_routes(app: Flask):
     @app.get("/api/irrigation/tasks")
     @login_required
     def api_irrigation_tasks():
-        farm_id = request.args.get("farm_id", 1, type=int)
+        farm_id = optional_farm_id()
+        farm_sql = " AND t.farm_id=?" if farm_id is not None else ""
         rows = query(
             "SELECT t.*, u.name AS operator_name, g.gateway_sn FROM irrigation_task t "
             "LEFT JOIN sys_user u ON u.user_id=t.operator_id "
             "JOIN gateway g ON g.gateway_id=t.gateway_id "
-            "WHERE t.farm_id=? ORDER BY t.task_id DESC LIMIT 50", (farm_id,))
+            "WHERE 1=1" + farm_sql + " ORDER BY t.task_id DESC LIMIT 50",
+            (farm_id,) if farm_id is not None else ())
         return ok([dict(r) for r in rows])
 
     @app.post("/api/irrigation/tasks/<int:task_id>/cancel")
@@ -2475,8 +2513,10 @@ def register_routes(app: Flask):
     @app.get("/api/thresholds")
     @login_required
     def api_thresholds():
-        farm_id = request.args.get("farm_id", 1, type=int)
-        rows = query("SELECT * FROM threshold_rule WHERE farm_id=? ORDER BY rule_id", (farm_id,))
+        farm_id = optional_farm_id()
+        farm_sql = " AND farm_id=?" if farm_id is not None else ""
+        rows = query("SELECT * FROM threshold_rule WHERE 1=1" + farm_sql + " ORDER BY rule_id",
+                     (farm_id,) if farm_id is not None else ())
         data = []
         for r in rows:
             item = dict(r)
@@ -2516,11 +2556,14 @@ def register_routes(app: Flask):
     @app.get("/api/alarms")
     @login_required
     def api_alarms():
-        farm_id = request.args.get("farm_id", 1, type=int)
+        farm_id = optional_farm_id()
         status = request.args.get("status")
         sql = ("SELECT a.*, n.node_sn FROM alarm a LEFT JOIN sensor_node n ON n.node_id=a.node_id "
-               "WHERE a.farm_id=?")
-        args = [farm_id]
+               "WHERE 1=1")
+        args = []
+        if farm_id is not None:
+            sql += " AND a.farm_id=?"
+            args.append(farm_id)
         if status is not None:
             sql += " AND a.status=?"
             args.append(int(status))
@@ -2556,6 +2599,7 @@ def register_routes(app: Flask):
             camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
             if not camera:
                 return fail(40401, "摄像头不存在", 404)
+            farm_id = camera["farm_id"]
             try:
                 data, ctype = fetch_camera_image(camera)
             except Exception as exc:
@@ -2592,10 +2636,12 @@ def register_routes(app: Flask):
     @app.get("/api/pest/reports")
     @login_required
     def api_pest_reports():
-        farm_id = request.args.get("farm_id", 1, type=int)
+        farm_id = optional_farm_id()
+        farm_sql = " AND p.farm_id=?" if farm_id is not None else ""
         rows = query("SELECT p.*, c.name AS camera_name FROM pest_report p "
                      "LEFT JOIN camera c ON c.camera_id=p.camera_id "
-                     "WHERE p.farm_id=? ORDER BY p.report_id DESC LIMIT 100", (farm_id,))
+                     "WHERE 1=1" + farm_sql + " ORDER BY p.report_id DESC LIMIT 100",
+                     (farm_id,) if farm_id is not None else ())
         return ok([{**dict(r), "image_url": f"/uploads/{r['image_path']}"} for r in rows])
 
 
@@ -2609,8 +2655,10 @@ def register_routes(app: Flask):
     @app.get("/api/crops")
     @login_required
     def api_crops():
-        farm_id = request.args.get("farm_id", 1, type=int)
-        rows = query("SELECT * FROM crop_batch WHERE farm_id=? ORDER BY batch_id DESC", (farm_id,))
+        farm_id = optional_farm_id()
+        farm_sql = " AND farm_id=?" if farm_id is not None else ""
+        rows = query("SELECT * FROM crop_batch WHERE 1=1" + farm_sql + " ORDER BY batch_id DESC",
+                     (farm_id,) if farm_id is not None else ())
         return ok([dict(r) for r in rows])
 
     @app.post("/api/crops")
@@ -2645,11 +2693,13 @@ def register_routes(app: Flask):
     @app.get("/api/records")
     @login_required
     def api_records():
-        farm_id = request.args.get("farm_id", 1, type=int)
+        farm_id = optional_farm_id()
+        farm_sql = " AND r.farm_id=?" if farm_id is not None else ""
         rows = query("SELECT r.*, u.name AS operator_name, c.name AS batch_name FROM farm_record r "
                      "LEFT JOIN sys_user u ON u.user_id=r.operator_id "
                      "LEFT JOIN crop_batch c ON c.batch_id=r.batch_id "
-                     "WHERE r.farm_id=? ORDER BY r.record_id DESC LIMIT 100", (farm_id,))
+                     "WHERE 1=1" + farm_sql + " ORDER BY r.record_id DESC LIMIT 100",
+                     (farm_id,) if farm_id is not None else ())
         return ok([dict(r) for r in rows])
 
     @app.post("/api/records")
@@ -2669,8 +2719,10 @@ def register_routes(app: Flask):
     @app.get("/api/rules")
     @login_required
     def api_rules():
-        farm_id = request.args.get("farm_id", 1, type=int)
-        rows = query("SELECT * FROM auto_rule WHERE farm_id=? ORDER BY rule_id DESC", (farm_id,))
+        farm_id = optional_farm_id()
+        farm_sql = " AND farm_id=?" if farm_id is not None else ""
+        rows = query("SELECT * FROM auto_rule WHERE 1=1" + farm_sql + " ORDER BY rule_id DESC",
+                     (farm_id,) if farm_id is not None else ())
         return ok([dict(r) for r in rows])
 
     @app.post("/api/rules")
@@ -2721,8 +2773,10 @@ def register_routes(app: Flask):
     @app.get("/api/notifications")
     @login_required
     def api_notifications():
-        farm_id = request.args.get("farm_id", 1, type=int)
-        rows = query("SELECT * FROM notification WHERE farm_id=? ORDER BY notice_id DESC LIMIT 50", (farm_id,))
+        farm_id = optional_farm_id()
+        farm_sql = " AND farm_id=?" if farm_id is not None else ""
+        rows = query("SELECT * FROM notification WHERE 1=1" + farm_sql + " ORDER BY notice_id DESC LIMIT 50",
+                     (farm_id,) if farm_id is not None else ())
         return ok([dict(r) for r in rows])
 
     @app.post("/api/notifications/<int:notice_id>/read")
@@ -2734,8 +2788,8 @@ def register_routes(app: Flask):
     @app.get("/api/weather")
     @login_required
     def api_weather():
-        farm_id = request.args.get("farm_id", 1, type=int)
-        farm = query_one("SELECT * FROM farm WHERE farm_id=?", (farm_id,))
+        farm_id = optional_farm_id()
+        farm = query_one("SELECT * FROM farm WHERE farm_id=?", (farm_id or 1,))
         if not farm:
             return fail(40401, "园区不存在", 404)
         lat = farm["latitude"] if farm["latitude"] is not None else 30.67
@@ -2745,14 +2799,14 @@ def register_routes(app: Flask):
     @app.get("/api/report/daily")
     @login_required
     def api_report_daily():
-        farm_id = request.args.get("farm_id", 1, type=int)
+        farm_id = optional_farm_id()
         day = (request.args.get("date") or date.today().isoformat()).strip()
         return ok(build_daily_report(farm_id, day))
 
     @app.get("/api/report/daily.csv")
     @login_required
     def api_report_daily_csv():
-        farm_id = request.args.get("farm_id", 1, type=int)
+        farm_id = optional_farm_id()
         day = (request.args.get("date") or date.today().isoformat()).strip()
         rep = build_daily_report(farm_id, day)
         buf = io.StringIO()

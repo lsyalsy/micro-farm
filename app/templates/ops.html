@@ -55,7 +55,6 @@
   <div><h1>农事与规则</h1><span class="sub">MicroFarm · 课程扩展模块</span></div>
   <div>
     <a href="/dashboard">控制台</a><a href="/screen">数据大屏</a>
-    <select id="farmSel" style="width:120px;display:inline-block;margin-left:10px"></select>
   </div>
 </div>
 <div class="wrap">
@@ -138,7 +137,7 @@
 const $ = (id) => document.getElementById(id);
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"']/g, (c) =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
-let farmId = 1;
+const farmId = 0;
 let cropsCache = [];
 
 async function api(url, opts) {
@@ -151,16 +150,6 @@ async function api(url, opts) {
 const jpost = (url, data, method = "POST") => api(url, {
   method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(data || {}),
 });
-
-async function loadFarms() {
-  try {
-    const farms = await api("/api/farms");
-    $("farmSel").innerHTML = (farms || []).map((f) =>
-      `<option value="${f.farm_id}">${esc(f.name)}</option>`).join("");
-    farmId = Number($("farmSel").value) || 1;
-  } catch (e) { /* 用默认 1 */ }
-  $("farmSel").onchange = () => { farmId = Number($("farmSel").value) || 1; loadAll(); };
-}
 
 function weatherText(code) {
   const m = { 0: "晴", 1: "大致晴", 2: "多云", 3: "阴", 45: "雾", 48: "冻雾", 51: "小毛毛雨", 53: "毛毛雨",
@@ -305,7 +294,7 @@ $("btnReport").onclick = loadReport;
 $("btnAddCrop").onclick = async () => {
   try {
     await jpost("/api/crops", {
-      farm_id: farmId, name: $("cbName").value, variety: $("cbVariety").value, plot: $("cbPlot").value,
+      name: $("cbName").value, variety: $("cbVariety").value, plot: $("cbPlot").value,
       area: $("cbArea").value, planted_on: $("cbPlant").value, expected_harvest: $("cbHarvest").value,
       status: $("cbStatus").value,
     });
@@ -317,7 +306,7 @@ $("btnAddCrop").onclick = async () => {
 $("btnAddRec").onclick = async () => {
   try {
     await jpost("/api/records", {
-      farm_id: farmId, record_type: $("recType").value, batch_id: $("recBatch").value || null,
+      record_type: $("recType").value, batch_id: $("recBatch").value || null,
       detail: $("recDetail").value,
     });
     $("recMsg").textContent = "已添加"; $("recMsg").className = "msg ok";
@@ -328,7 +317,7 @@ $("btnAddRec").onclick = async () => {
 $("btnAddRule").onclick = async () => {
   try {
     await jpost("/api/rules", {
-      farm_id: farmId, name: $("rName").value, sensor_code: $("rSensor").value, op: $("rOp").value,
+      name: $("rName").value, sensor_code: $("rSensor").value, op: $("rOp").value,
       threshold: $("rTh").value, duration_sec: $("rDur").value, cooldown_sec: $("rCool").value,
     });
     $("ruleMsg").textContent = "已添加"; $("ruleMsg").className = "msg ok";
@@ -344,7 +333,7 @@ $("btnShot").onclick = async () => {
 
 // 初始化
 $("reportDate").value = new Date().toISOString().slice(0, 10);
-loadFarms().then(loadAll);
+loadAll();
 </script>
 </body>
 </html>

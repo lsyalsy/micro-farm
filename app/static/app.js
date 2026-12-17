@@ -3,8 +3,7 @@ const $$ = (sel) => Array.from(document.querySelectorAll(sel));
 
 const state = {
   me: null,
-  farms: [],
-  farmId: 1,
+  farmId: 0,
   view: "overview",
   roles: [],
   cameras: [],
@@ -14,7 +13,7 @@ const state = {
 };
 
 const VIEW_META = {
-  overview: ["工作台", "园区运行概况与快捷操作"],
+  overview: ["工作台", "运行概况与快捷操作"],
   data: ["实时数据", "历史趋势查询与 CSV 导出"],
   devices: ["设备管理", "网关、节点与传感器配置"],
   camera: ["视频监控", "实时图传、抓拍与地址配置"],
@@ -23,7 +22,7 @@ const VIEW_META = {
   pest: ["病虫害识别", "上传图片或摄像头抓拍识别"],
   users: ["用户管理", "账号、角色与状态维护"],
   audit: ["审计日志", "关键操作留痕与导出"],
-  settings: ["系统设置", "阈值规则与园区档案"],
+  settings: ["系统设置", "阈值规则"],
 };
 
 function fmt(v, digits = 1) {
@@ -72,15 +71,6 @@ async function loadMe() {
   $$(".nav-item[data-perm]").forEach((btn) => {
     btn.hidden = !hasPerm(btn.dataset.perm);
   });
-}
-
-async function loadFarms() {
-  state.farms = await api("/api/farms");
-  const sel = $("farmSelect");
-  sel.innerHTML = state.farms.map((f) => `<option value="${f.farm_id}">${esc(f.name)}</option>`).join("");
-  if (!state.farms.length) throw new Error("当前账号没有可访问的园区");
-  if (!state.farms.some((f) => f.farm_id === state.farmId)) state.farmId = state.farms[0].farm_id;
-  sel.value = state.farmId;
 }
 
 /* ------------------------------ 工作台 ------------------------------ */
@@ -917,7 +907,6 @@ async function analyzePest(file, cameraId) {
   const form = new FormData();
   if (file) form.append("image", file);
   if (cameraId) form.append("camera_id", cameraId);
-  form.append("farm_id", state.farmId);
   const r = await api("/api/pest/analyze", { method: "POST", body: form });
   $("pestResult").textContent =
     `识别结果：${r.pest_type}，严重度 ${r.severity}，置信度 ${r.confidence}`;
@@ -991,10 +980,7 @@ async function loadAudit() {
 
 /* ------------------------------ 设置 ------------------------------ */
 async function loadSettings() {
-  const [rules, farms] = await Promise.all([
-    api(`/api/thresholds?farm_id=${state.farmId}`),
-    api("/api/farms"),
-  ]);
+  const rules = await api(`/api/thresholds?farm_id=${state.farmId}`);
   $("thresholdTable").innerHTML = rules.map((r) => `
     <tr data-id="${r.rule_id}">
       <td>${esc(r.name)}</td>
@@ -1024,15 +1010,6 @@ async function loadSettings() {
       toast("阈值规则已保存");
     } catch (e) { toast(e.message, true); }
   }));
-  const farm = farms.find((f) => f.farm_id === state.farmId);
-  if (farm) {
-    $("farmName").value = farm.name || "";
-    $("farmLon").value = farm.longitude ?? "";
-    $("farmLat").value = farm.latitude ?? "";
-    $("farmArea").value = farm.area ?? "";
-    $("farmAddress").value = farm.address || "";
-    $("farmIntro").value = farm.intro || "";
-  }
 }
 
 /* ------------------------------ 视图切换 ------------------------------ */
@@ -1067,11 +1044,6 @@ function bindEvents() {
   $$(".nav-item[data-view]").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
   $$(".quick-btn").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
   $("refreshBtn").addEventListener("click", () => switchView(state.view));
-  $("farmSelect").addEventListener("change", (e) => {
-    stopCameraFeeds();
-    state.farmId = Number(e.target.value);
-    switchView(state.view);
-  });
   $("metricSelect").addEventListener("change", loadHistory);
   $("rangeSelect").addEventListener("change", loadHistory);
   $("chartType").addEventListener("change", loadHistory);
@@ -1152,7 +1124,6 @@ function bindEvents() {
       source_type: sourceType,
       stream_url: sourceType === "upload" ? "" : $("cameraUrl").value.trim(),
       resolution: $("cameraRes").value.trim() || undefined,
-      farm_id: state.farmId,
     };
     try {
       const result = id
@@ -1185,7 +1156,6 @@ function bindEvents() {
       const r = await api("/api/control/irrigation", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          farm_id: state.farmId,
           gateway_id: 1,
           action: $("irrigationAction").value,
           duration: Number($("irrigationDuration").value),
@@ -1229,43 +1199,11 @@ function bindEvents() {
       await loadUsers();
     } catch (err) { msg.textContent = err.message; }
   });
-
-  $("farmForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const msg = $("farmMsg");
-    msg.textContent = "";
-    try {
-      await api(`/api/farms/${state.farmId}`, {
-        method: "PUT", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          name: $("farmName").value.trim(),
-          longitude: $("farmLon").value,
-          latitude: $("farmLat").value,
-          area: $("farmArea").value,
-          address: $("farmAddress").value,
-          intro: $("farmIntro").value,
-        }),
-      });
-      msg.textContent = "园区档案已保存";
-      toast("园区档案已保存");
-      await loadFarms();
-    } catch (err) { msg.textContent = err.message; }
-  });
-  $("deleteFarmBtn").addEventListener("click", async () => {
-    if (!confirm("删除后园区将从列表隐藏，历史数据保留。确认逻辑删除？")) return;
-    try {
-      await api(`/api/farms/${state.farmId}`, { method: "DELETE" });
-      toast("园区已逻辑删除");
-      await loadFarms();
-      await switchView("overview");
-    } catch (e) { toast(e.message, true); }
-  });
 }
 
 async function init() {
   bindEvents();
   await loadMe();
-  await loadFarms();
   await loadOverview();
   await loadOverviewNodesFallback();
   state.timer = setInterval(() => {
