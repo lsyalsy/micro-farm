@@ -412,6 +412,16 @@
       </div>
       <div class="sim-title">最近报文</div>
       <div class="sim-list" id="recentList"></div>
+      <div class="sim-grid" style="margin-top:8px">
+        <div class="sim-box">
+          <div class="sim-title">多协议链路指标</div>
+          <div class="sim-list" id="protocolList"></div>
+        </div>
+        <div class="sim-box">
+          <div class="sim-title">网关设备注册表</div>
+          <div class="sim-list" id="registryList"></div>
+        </div>
+      </div>
     </div>
   </section>
 
@@ -1609,6 +1619,42 @@ function renderSimControl() {
       `<span class="tag">${esc(m.kind)}</span>` +
       `<span class="grow">${esc(m.node_sn)} · ${esc(m.detail || m.path)}</span></div>`).join("")
       : `<div class="hint">暂无已处理报文</div>`;
+  }
+  const pl = $("protocolList");
+  if (pl) {
+    const pm = data.protocol_metrics || {};
+    const names = Object.keys(pm);
+    pl.innerHTML = names.length ? names.map((name) => {
+      const p = pm[name] || {};
+      const parts = [
+        `送达 ${p.messages_delivered ?? 0}/${p.messages_sent ?? 0}`,
+        `丢包率 ${((p.loss_rate ?? 0) * 100).toFixed(1)}%`,
+        `重传 ${p.retransmissions ?? 0}`,
+        `RTT ${p.rtt_avg_ms ?? 0}ms`,
+      ];
+      if (p.reroutes != null) parts.push(`重路由 ${p.reroutes}`);
+      if (p.outages != null) parts.push(`断链 ${p.outages}`);
+      if (p.sleep_buffered != null) parts.push(`休眠缓存 ${p.sleep_buffered}`);
+      if (p.frames_ok != null) parts.push(`帧 ${p.frames_ok} · CRC错 ${p.crc_errors ?? 0}`);
+      const port = p.port ? ` · ${p.port}` : "";
+      return `<div class="sim-row"><span class="tag">${esc(name)}</span>` +
+        `<span class="grow">${esc(parts.join(" · "))}${esc(port)}</span></div>`;
+    }).join("") : `<div class="hint">未启用协议链路</div>`;
+  }
+  const reg = $("registryList");
+  if (reg) {
+    const list = data.device_registry || [];
+    reg.innerHTML = list.length ? list.map((r) => {
+      const q = r.last_link_quality || {};
+      const qs = [];
+      if (q.rtt_ms != null) qs.push(`RTT ${q.rtt_ms}ms`);
+      if (q.rssi != null) qs.push(`RSSI ${q.rssi}`);
+      if (q.snr != null) qs.push(`SNR ${q.snr}`);
+      if (q.hops != null) qs.push(`${q.hops}跳`);
+      if (q.addr != null) qs.push(`addr ${q.addr}`);
+      return `<div class="sim-row"><span class="tag ${r.online ? "sent" : "failed"}">${esc(r.link_type)}</span>` +
+        `<span class="grow">${esc(r.node_sn)} · 收 ${r.received ?? 0} · ${esc(qs.join(" · ") || "等待数据")}</span></div>`;
+    }).join("") : `<div class="hint">无设备注册信息</div>`;
   }
 }
 

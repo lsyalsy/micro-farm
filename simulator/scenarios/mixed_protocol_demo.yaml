@@ -1,0 +1,33 @@
+# 混合协议演示：LoRa 丢包重传、ZigBee 重路由/休眠集中上报、断网恢复补传、本地灌溉仍触发
+name: mixed_protocol_demo
+description: 混合节点（WiFi/ZigBee/LoRa/RS485）回放：LoRa 分片丢包重传、ZigBee 多跳重路由、网关断网缓存与恢复补传，本地规则仍能开阀灌溉。
+speed: 10
+duration: 60
+events:
+  - at: 0
+    type: set_model_state
+    sensor_code: S-02
+    value: 45
+    note: LORA-01 土壤湿度初始 45%
+  - at: 2
+    type: set_model_state
+    sensor_code: S-02
+    value: 33
+    note: 土壤湿度跌破本地规则阈值 35%
+  - at: 3
+    type: fault_inject
+    fault_type: gateway_offline
+    duration: 25
+    note: 网关断网 25 秒；各协议链路仍向内汇聚，网关写入本地缓存
+  - at: 6
+    type: note
+    message: 演示期间 LoRa 分片丢包重传与 ZigBee 多跳重路由由协议适配层持续统计
+  - at: 28
+    type: note
+    message: 网络恢复，缓存报文按原始时间戳补传
+  - at: 40
+    type: report_now
+    note: 触发一轮补传后上报
+  - at: 60
+    type: note
+    message: 场景回放结束：本地灌溉触发、LoRa/ZigBee 指标可见、缓存清空补传完成

@@ -17,8 +17,11 @@ simulator/
 ├── sim_faults.py                # 故障注入与到期恢复
 ├── sim_scenarios.py             # 场景脚本加载与时间轴回放
 ├── sim_transport.py             # HTTP/MQTT 传输适配器接口
+├── sim_links.py                 # 多协议链路适配器、统一事件模型、设备注册表与指标
 ├── sim_engine.py                # 模拟器核心引擎（双角色/队列/缓存/本地规则）
-├── scenarios/                   # 场景脚本 YAML
+├── config_mixed.yaml            # 混合协议节点示例（WiFi/ZigBee/LoRa/RS485）
+├── setup_mixed_devices.py       # 幂等注册混合示例节点到后端
+├── scenarios/                   # 场景脚本 YAML（含 mixed_protocol_demo）
 ├── camera_service.py            # 统一摄像头协议(/stream、/capture)
 ├── simulator_panel.html         # 本地控制面板页面（含故障/场景/队列控制面）
 └── frp/
@@ -76,11 +79,32 @@ python computer_simulator.py --url http://127.0.0.1:5001 --role device --node N-
 python computer_simulator.py --url http://127.0.0.1:5001 --once
 ```
 
+## 多协议节点接入与网关协议适配层
+
+节点通信方式通过 `link.type` 配置，默认 `wifi-http`，保持旧配置兼容：
+
+| 链路 | 实现特征 | 关键配置 |
+|---|---|---|
+| `wifi-http` | 直连网关，零延迟 | `delay_ms`、`rssi_dbm`、`snr_db` |
+| `zigbee` | UDP/TCP 多跳、50–200ms 延迟、休眠集中上报、偶发重路由与短时断链 | `carrier`、`hops`、`route`、`reroute_probability/every`、`outage_*`、`sleep_interval_sec` |
+| `lora` | UDP 承载、单包 ≤51 字节分片重组、200ms–2s 延迟、5%–15% 丢包、可配 RSSI/SNR | `loss_rate`、`max_retries`、`min/max_delay_ms`、`rssi_dbm`、`snr_db` |
+| `rs485` | PTY 伪串口 + `AA55 + addr/type/msg_id/长度 + payload + CRC16` 自定义帧 | `addr`、`baud`、`corrupt_rate` |
+
+- 每种链路对应一个协议 adapter，统一输出事件模型 `LinkEvent(node_sn, ts, seq, msg_id, msg_type, payload, link_type, link_quality)`。
+- 网关协议适配层维护设备注册表、协议/节点级指标：`messages_sent/delivered/lost`、`packets_sent/lost`、`loss_rate`、`rtt_avg_ms`、`retransmissions`、`reroutes`、`outages`、`sleep_buffered`、`crc_errors` 等。
+- 统一事件进入现有网关幂等队列（按 `msg_id` 去重）、断网本地缓存补传与本地规则；`GET /api/state` 返回 `protocol_metrics`、`device_registry`，另有 `GET /api/protocols`、`GET /api/registry`。
+- 混合节点示例见 `config_mixed.yaml`（WiFi/ZigBee/LoRa/RS485 各 2 个节点），演示场景 `scenarios/mixed_protocol_demo.yaml`；首次联调可执行 `python setup_mixed_devices.py --url http://127.0.0.1:5001` 幂等注册新增节点。
+
+```powershell
+python computer_simulator.py --config config_mixed.yaml --scenario mixed_protocol_demo --speed 10
+```
+
 ## 控制面 HTTP API（默认 8300）
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/state` | 完整状态：传感器/执行器/虚拟时钟/队列/缓存/重连次数/故障/本地规则/最近报文/场景 |
+| GET | `/api/state` | 完整状态：传感器/执行器/虚拟时钟/队列/缓存/重连次数/故障/本地规则/最近报文/场景/协议指标/设备注册表 |
+| GET | `/api/protocols`、`/api/registry` | 多协议链路指标与网关设备注册表 |
 | POST | `/api/control/{start,pause,resume,stop}` | 启停模拟器 |
 | POST | `/api/params` | 调参：`speed`、`interval`、`heartbeat_interval`、`command_interval`、`seed`、`sensor_params` |
 | POST | `/api/faults/inject` | 注入故障：`{type, target, duration, params}` |
