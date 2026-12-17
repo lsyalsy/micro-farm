@@ -126,8 +126,9 @@ app/
 │   ├── camera-offline.jpg
 │   └── video1.svg ~ video4.svg
 ├── tests/
-│   ├── test_app.py      # 后端接口与功能 pytest 用例（临时 SQLite / SQL Server 测试库）
-│   └── test_simulator.py # 模拟器配置/物理模型/故障注入/场景/双角色/传输测试
+│   ├── test_app.py       # 后端接口与功能 pytest 用例（临时 SQLite / SQL Server 测试库）
+│   ├── test_simulator.py # 模拟器配置/物理模型/故障注入/场景/双角色/传输测试
+│   └── test_protocols.py # LoRa/ZigBee/RS485/WiFi 链路适配器与混合场景测试
 ├── tools/
 │   ├── setup_groups.py         # 双微农园分组初始化脚本
 │   └── frp/                    # frps 模板与 systemd 单元模板
@@ -147,7 +148,7 @@ cd app
 & "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pytest -q tests
 ```
 
-测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 62 条用例（后端 47 条 + 模拟器 15 条），覆盖登录锁定、会话、RBAC、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器和控制面 API 等场景。
+测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 73 条用例（后端 47 条 + 模拟器 15 条 + 多协议链路 11 条），覆盖登录锁定、会话、RBAC、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
 
 ## 6. 主要接口
 

@@ -26,6 +26,31 @@ DEFAULT_GATEWAY = {"id": "GW-001", "command_node": "N-01", "irrigation_node": "N
                    "local_rules": [], "cache": {"max_messages": 500}}
 DEFAULT_SENSOR_PHYSICS = {"model": "constant", "value": 0.0, "noise_std": 0.0}
 
+LINK_TYPES = ("wifi-http", "zigbee", "lora", "rs485")
+_LINK_ALIASES = {
+    "wifi-http": "wifi-http", "wifi_http": "wifi-http", "wifi": "wifi-http", "http": "wifi-http",
+    "zigbee": "zigbee", "zb": "zigbee",
+    "lora": "lora", "lorawan": "lora",
+    "rs485": "rs485", "serial": "rs485", "uart": "rs485",
+}
+DEFAULT_PROTOCOLS = {
+    "wifi-http": {"delay_ms": 0, "rssi_dbm": -45, "snr_db": 20.0},
+    "zigbee": {
+        "carrier": "udp", "min_delay_ms": 50, "max_delay_ms": 200, "hops": 2,
+        "route": None, "reroute_probability": 0.08, "reroute_every": 0,
+        "outage_probability": 0.02, "outage_min_ms": 150, "outage_max_ms": 600,
+        "sleep_interval_sec": 0, "rssi_dbm": -70, "snr_db": 8.0,
+    },
+    "lora": {
+        "carrier": "udp", "max_packet_bytes": 51, "min_delay_ms": 200, "max_delay_ms": 2000,
+        "loss_rate": 0.10, "max_retries": 3, "retry_interval_ms": 2500,
+        "rssi_dbm": -112, "snr_db": 7.5,
+    },
+    "rs485": {
+        "min_delay_ms": 5, "max_delay_ms": 30, "baud": 9600, "corrupt_rate": 0.0,
+    },
+}
+
 _PHYSICS_KEYS = {
     "model", "initial", "value", "base", "amplitude", "period", "phase", "noise_std",
     "mean", "peak_hour", "max", "min", "sunrise", "sunset", "evaporation_per_hour",
@@ -72,6 +97,23 @@ def normalize_sensor(sensor: dict) -> dict:
     return sensor
 
 
+def normalize_link(link, node_sn: str = "") -> dict:
+    """规范化节点通信方式：支持字符串或字典，兼容 link/link_type/protocol 字段。"""
+    if link is None or link == "":
+        link = {"type": "wifi-http"}
+    elif isinstance(link, str):
+        link = {"type": link}
+    elif not isinstance(link, dict):
+        raise ValueError(f"节点 {node_sn} 的 link 配置格式不正确")
+    link = copy.deepcopy(link)
+    raw_type = str(link.get("type") or link.get("protocol") or "wifi-http").strip().lower()
+    link_type = _LINK_ALIASES.get(raw_type)
+    if not link_type:
+        raise ValueError(f"节点 {node_sn} 通信方式不支持：{raw_type}；可选 {', '.join(LINK_TYPES)}")
+    link["type"] = link_type
+    return link
+
+
 def normalize_node(node: dict) -> dict:
     node = copy.deepcopy(node or {})
     node.setdefault("sn", "")
@@ -79,6 +121,8 @@ def normalize_node(node: dict) -> dict:
     node.setdefault("battery", 90)
     node.setdefault("rssi", -55)
     node.setdefault("sensors", [])
+    raw_link = node.get("link", node.get("link_type", node.get("protocol")))
+    node["link"] = normalize_link(raw_link, node["sn"])
     node["sensors"] = [normalize_sensor(s) for s in node["sensors"]]
     return node
 
@@ -119,6 +163,11 @@ def normalize_config(config: dict | None = None, *,
     cfg["clock"] = deep_merge(DEFAULT_CLOCK, cfg.get("clock") or {})
     cfg["sampling"] = deep_merge(DEFAULT_SAMPLING, cfg.get("sampling") or {})
     cfg["transport"] = deep_merge(DEFAULT_TRANSPORT, cfg.get("transport") or {})
+    protocols = copy.deepcopy(DEFAULT_PROTOCOLS)
+    for name, opts in (cfg.get("protocols") or {}).items():
+        if isinstance(opts, dict) and name in protocols:
+            protocols[name] = deep_merge(protocols[name], opts)
+    cfg["protocols"] = protocols
     cfg.setdefault("device", {"node_sn": None})
     if not isinstance(cfg["device"], dict):
         cfg["device"] = {"node_sn": cfg["device"]}

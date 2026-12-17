@@ -14,6 +14,7 @@ from sim_clock import VirtualClock, TZ
 from sim_config import (load_config, normalize_config, node_sensor_codes,
                         sensor_map, node_map, iter_sensors)
 from sim_faults import FaultManager, FAULT_TYPES
+from sim_links import DeviceRegistry, LinkEvent, LinkManager
 from sim_physics import PhysicsModel
 from sim_scenarios import ScenarioPlayer, list_scenarios, load_scenario
 from sim_transport import create_transport, TransportResult
@@ -109,6 +110,13 @@ class SimState:
         self.physics = PhysicsModel(cfg, self.rng)
         self.faults = FaultManager(self.rng)
         self.scenario = ScenarioPlayer()
+        # 网关协议适配层（device 模式单节点直连后端，不经过节点链路）
+        self.links: LinkManager | None = None
+        if self.role == "gateway":
+            self.registry = DeviceRegistry()
+            self.links = LinkManager(
+                cfg, self.registry, self.rng,
+                gateway_sn=cfg["gateway"].get("id", "GW-001"))
 
         # 旧面板兼容状态
         self.overrides: dict[str, dict] = {}
@@ -120,6 +128,9 @@ class SimState:
         self.last_error = ""
         self.seq = 0
         self._seq_by_node: dict[str, int] = {sn: 0 for sn in self.active_node_sns}
+        self._heartbeat_seq: dict[str, int] = {sn: 0 for sn in self.active_node_sns}
+        self._seen_event_ids: deque = deque(maxlen=2000)
+        self._seen_event_id_set: set[str] = set()
         self.last_uploaded: dict[str, float] = {}
         self.actuator_mode = "auto"
         self.active_task: dict | None = None
@@ -138,6 +149,7 @@ class SimState:
             "cached": 0, "flushed": 0, "reconnects": 0,
             "telemetry_sent": 0, "heartbeats_sent": 0, "acks_sent": 0,
             "local_rule_fired": 0, "cache_dropped": 0,
+            "link_events_received": 0, "link_duplicates": 0,
         }
         self._link_down = False
         self._was_gateway_offline = False
@@ -364,6 +376,18 @@ class SimState:
                     if self.physics.update_params(code, values):
                         done.append(code)
                 applied["sensor_params"] = done
+            if "link_params" in params and isinstance(params["link_params"], dict) and self.links:
+                updated = []
+                for sn, values in params["link_params"].items():
+                    node = self.node_by_sn.get(sn)
+                    if not node or not isinstance(values, dict):
+                        continue
+                    node["link"].update(values)
+                    adapter = self.links.adapters.get(node["link"]["type"])
+                    if adapter and sn in adapter.node_options:
+                        adapter.node_options[sn].update(values)
+                    updated.append(sn)
+                applied["link_params"] = updated
             if "actuator_mode" in params:
                 self.actuator_mode = "auto" if params["actuator_mode"] == "auto" else str(params["actuator_mode"])
                 applied["actuator_mode"] = self.actuator_mode
@@ -612,7 +636,17 @@ class SimState:
                 "detail": detail or summary,
             })
 
-    def _emit_telemetry(self, node: dict, now: float) -> dict | None:
+    def _make_event(self, node: dict, msg_type: str, seq: int, payload: dict,
+                    now: float) -> LinkEvent:
+        effective_now = now + self.faults.clock_drift_seconds(node["sn"], now)
+        ts = ts_str(self.clock.dt_at(effective_now))
+        return LinkEvent(
+            node_sn=node["sn"], ts=ts, seq=seq,
+            msg_id=f"{node['sn']}-{msg_type}-{seq}",
+            msg_type=msg_type, payload=payload,
+        )
+
+    def _emit_telemetry(self, node: dict, now: float):
         if node["sn"] not in self.active_node_sns:
             return None
         if self.faults.node_offline(node["sn"]):
@@ -629,16 +663,58 @@ class SimState:
         seq = self._next_seq(node["sn"])
         payload = {"node_sn": node["sn"], "farm_id": self.farm_id,
                    "seq": seq, "measurements": measurements}
+        if self.links is not None:
+            event = self._make_event(node, "telemetry", seq, payload, now)
+            self.links.send_event(node, event, now)
+            return event
         return self._enqueue("telemetry", node["sn"], "/api/telemetry/batch", payload, now)
 
-    def _emit_heartbeat(self, node: dict, now: float) -> dict | None:
+    def _emit_heartbeat(self, node: dict, now: float):
         if node["sn"] not in self.active_node_sns:
             return None
         if self.faults.node_offline(node["sn"]):
             return None
-        payload = {"node_sn": node["sn"], "battery": int(node.get("battery", 0)),
+        sn = node["sn"]
+        seq = self._heartbeat_seq.get(sn, 0)
+        self._heartbeat_seq[sn] = seq + 1
+        payload = {"node_sn": sn, "battery": int(node.get("battery", 0)),
                    "rssi": int(node.get("rssi", 0))}
-        return self._enqueue("heartbeat", node["sn"], "/api/devices/heartbeat", payload, now)
+        if self.links is not None:
+            event = self._make_event(node, "heartbeat", seq, payload, now)
+            self.links.send_event(node, event, now)
+            return event
+        return self._enqueue("heartbeat", sn, "/api/devices/heartbeat", payload, now)
+
+    def _on_link_event(self, event: LinkEvent, now: float) -> None:
+        """网关协议适配层回调：统一事件 → 幂等队列（复用缓存/补传/本地规则）。"""
+        with self.lock:
+            if event.msg_id in self._seen_event_id_set:
+                self.stats["link_duplicates"] += 1
+                duplicate = True
+            else:
+                duplicate = False
+                self._seen_event_ids.append(event.msg_id)
+                self._seen_event_id_set.add(event.msg_id)
+                while len(self._seen_event_ids) > 2000:
+                    old = self._seen_event_ids.popleft()
+                    self._seen_event_id_set.discard(old)
+            if not duplicate:
+                self.stats["link_events_received"] += 1
+        if duplicate:
+            if self.links is not None:
+                self.registry.bump_duplicate(event.node_sn)
+            return
+        if event.msg_type == "telemetry":
+            kind, path = "telemetry", "/api/telemetry/batch"
+        elif event.msg_type == "heartbeat":
+            kind, path = "heartbeat", "/api/devices/heartbeat"
+        else:
+            return
+        msg = self._enqueue(kind, event.node_sn, path, event.payload, now)
+        if isinstance(msg, dict):
+            msg["event_id"] = event.msg_id
+            msg["link_type"] = event.link_type
+            msg["link_quality"] = dict(event.link_quality)
 
     def _cache_message(self, msg: dict, now: float) -> None:
         with self.lock:
@@ -822,6 +898,11 @@ class SimState:
             if now >= self.next_heartbeat_at.get(sn, now):
                 self._emit_heartbeat(node, now)
                 self.next_heartbeat_at[sn] = now + self.heartbeat_interval
+        # 6b) 网关协议适配层：按链路延迟/分片/多跳/AWG 等汇聚为统一事件
+        if self.links is not None:
+            self.links.tick(now, self._on_link_event)
+            for notice in self.links.drain_notices():
+                self.log_event(notice, "warn")
         # 7) 指令轮询
         self._poll_commands(now)
         # 8) 缓存补传优先，再发送到期队列
@@ -838,8 +919,18 @@ class SimState:
                 continue
             self._emit_heartbeat(node, now)
             self._emit_telemetry(node, now)
+        if self.links is not None:
+            self.links.tick(now, self._on_link_event)
         self._deliver_due(now, force_all=True)
         return bool(self.last_report_ok)
+
+    def close(self) -> None:
+        if self.links is not None:
+            self.links.close()
+        try:
+            self.transport.close()
+        except Exception:
+            pass
 
     # ------------------------------------------------------------ 快照（面板/API）
     def _local_rule_statuses(self, now: float) -> list[dict]:
@@ -893,6 +984,9 @@ class SimState:
             ]
             recent = list(self.recent_messages)
             faults = self.faults.snapshot(now)
+            link_snapshot = self.links.snapshot() if self.links is not None else {
+                "protocols": {}, "registry": [], "scheduled": 0, "gateway_sn": None}
+            registry_by_sn = {e["node_sn"]: e for e in link_snapshot.get("registry", [])}
 
         sensors = []
         for node in self.nodes:
@@ -942,12 +1036,15 @@ class SimState:
 
         nodes = []
         for node in self.nodes:
+            reg = registry_by_sn.get(node["sn"]) or {}
             nodes.append({
                 "sn": node["sn"], "name": node["name"],
                 "codes": node_sensor_codes(node),
                 "online": not self.faults.node_offline(node["sn"]),
                 "battery": node.get("battery"), "rssi": node.get("rssi"),
                 "interval": node.get("interval") or self.interval,
+                "link_type": (node.get("link") or {}).get("type", "wifi-http"),
+                "link_quality": reg.get("last_link_quality") or {},
             })
 
         return {
@@ -992,4 +1089,7 @@ class SimState:
             "scenario": self.scenario.state(now),
             "scenarios": list_scenarios(self.config),
             "local_rules": self._local_rule_statuses(now),
+            "protocol_metrics": link_snapshot.get("protocols", {}),
+            "device_registry": link_snapshot.get("registry", []),
+            "link_scheduled": link_snapshot.get("scheduled", 0),
         }

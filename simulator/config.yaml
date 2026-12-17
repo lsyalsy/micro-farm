@@ -49,6 +49,41 @@ transport:
     port: 1883
     topic_prefix: microfarm
 
+# 节点通信链路默认参数；节点可通过 link: {type: wifi-http|zigbee|lora|rs485,...} 覆盖
+protocols:
+  wifi-http:
+    delay_ms: 0
+    rssi_dbm: -45
+    snr_db: 20
+  lora:
+    carrier: udp
+    max_packet_bytes: 51
+    min_delay_ms: 200
+    max_delay_ms: 2000
+    loss_rate: 0.10            # 5%–15%
+    max_retries: 3
+    retry_interval_ms: 2500
+    rssi_dbm: -112
+    snr_db: 7.5
+  zigbee:
+    carrier: udp               # udp 或 tcp
+    min_delay_ms: 50
+    max_delay_ms: 200
+    hops: 2
+    reroute_probability: 0.08
+    reroute_every: 0
+    outage_probability: 0.02
+    outage_min_ms: 150
+    outage_max_ms: 600
+    sleep_interval_sec: 0
+    rssi_dbm: -70
+    snr_db: 8.0
+  rs485:
+    min_delay_ms: 5
+    max_delay_ms: 30
+    baud: 9600
+    corrupt_rate: 0.0
+
 scenarios:
   dir: scenarios
 

@@ -67,7 +67,7 @@ micro-farm/
 │   ├── requirements.txt
 │   ├── templates/            # login.html / dashboard.html / screen.html
 │   ├── static/               # 样式、脚本、favicon、离线封面与视频占位图
-│   ├── tests/                # pytest 用例（62 条，含模拟器新增逻辑）
+│   ├── tests/                # pytest 用例（73 条，含模拟器与多协议链路）
 │   ├── tools/                # 分组初始化、frp 服务端模板（模拟器统一在 simulator/）
 │   └── deploy/               # systemd 与 nginx 部署配置模板
 ├── hardware/                 # ESP32-S3 MicroPython 固件
@@ -80,7 +80,8 @@ micro-farm/
 │   ├── 3-启动真实摄像头中转.bat
 │   ├── computer_simulator.py # 配置驱动模拟器入口 + 本地控制面板 + 本地视频/分区视频服务
 │   ├── config.yaml           # 农场/网关/节点/传感器拓扑、采样周期、量程、噪声、本地规则
-│   ├── sim_*.py              # 虚拟时钟、物理模型、故障注入、场景回放、传输适配器、引擎
+│   ├── sim_*.py              # 虚拟时钟、物理模型、故障注入、场景回放、传输/协议适配器、引擎
+│   ├── config_mixed.yaml     # 混合协议示例（WiFi/ZigBee/LoRa/RS485 各 2 节点）
 │   ├── scenarios/            # 场景脚本（按时间轴编排，可一键回放）
 │   ├── camera_service.py     # 统一摄像头协议（本地视频 / ESP32 中转共用）
 │   ├── simulator_panel.html  # 本地控制面板页面（含故障注入/场景/队列缓存控制面）
@@ -149,7 +150,7 @@ cd app
 & "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pytest -q tests
 ```
 
-当前 62 条用例，覆盖登录锁定、会话、RBAC、园区、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD 与地址规范化、用户删除规则、病虫害识别与审计，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器和控制面 API 等场景。
+当前 73 条用例，覆盖登录锁定、会话、RBAC、园区、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD 与地址规范化、用户删除规则、病虫害识别与审计，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API 和多协议链路（WiFi/ZigBee/LoRa/RS485）等场景。
 
 ## 硬件与本地模拟
 

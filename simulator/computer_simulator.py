@@ -346,6 +346,17 @@ class PanelHandler(BaseHTTPRequestHandler):
         if path == "/api/scenarios":
             self._json({"ok": True, "data": list_scenarios(self.state.config)})
             return
+        if path == "/api/protocols":
+            snap = self.state.snapshot()
+            self._json({"ok": True, "data": {
+                "protocol_metrics": snap.get("protocol_metrics", {}),
+                "device_registry": snap.get("device_registry", []),
+                "link_scheduled": snap.get("link_scheduled", 0),
+            }})
+            return
+        if path == "/api/registry":
+            self._json({"ok": True, "data": self.state.snapshot().get("device_registry", [])})
+            return
         if path == "/api/video/state":
             if self.video_manager is None:
                 self._json({"ok": True, "data": {"status": "idle", "error": "视频服务未启动"}})
@@ -677,7 +688,7 @@ def run(args) -> None:
             panel_server.shutdown()
         if video_server:
             video_server.shutdown()
-        state.transport.close()
+        state.close()
 
 
 def main() -> None:

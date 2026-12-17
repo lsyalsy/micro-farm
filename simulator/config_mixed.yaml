@@ -1,0 +1,272 @@
+# 混合协议示例：WiFi-http / ZigBee / LoRa / RS485 各 2 个节点
+# 用法：python computer_simulator.py --config config_mixed.yaml --scenario mixed_protocol_demo
+# 首次联调可用：python setup_mixed_devices.py --url http://127.0.0.1:5001 注册新增节点
+version: 1
+role: gateway
+
+farm:
+  id: 1
+  name: 微农园混合协议示范园
+
+gateway:
+  id: GW-001
+  command_node: N-01
+  irrigation_node: LORA-01     # S-02 土壤湿度位于 LORA-01；本地规则开阀使该节点湿度上升
+  local_rules:
+    - id: soil_moisture_low_irrigate
+      node_sn: LORA-01
+      sensor_code: S-02
+      operator: "<"
+      threshold: 35
+      duration_sec: 0
+      action: start
+      irrigation_duration_sec: 25
+      cooldown_sec: 120
+  cache:
+    max_messages: 1000
+
+device:
+  node_sn: N-01
+
+clock:
+  seed: 20261217
+  speed: 1.0
+  start_time: null
+
+sampling:
+  telemetry_interval: 4
+  heartbeat_interval: 12
+  command_interval: 2
+
+transport:
+  type: http
+  timeout: 8
+
+protocols:
+  wifi-http:
+    delay_ms: 0
+    rssi_dbm: -45
+    snr_db: 20
+  lora:
+    carrier: udp
+    max_packet_bytes: 51
+    min_delay_ms: 200
+    max_delay_ms: 2000
+    loss_rate: 0.10
+    max_retries: 3
+    retry_interval_ms: 2500
+    rssi_dbm: -112
+    snr_db: 7.5
+  zigbee:
+    carrier: udp
+    min_delay_ms: 50
+    max_delay_ms: 200
+    hops: 3
+    reroute_probability: 0.05
+    reroute_every: 4
+    outage_probability: 0.03
+    outage_min_ms: 150
+    outage_max_ms: 600
+    rssi_dbm: -72
+    snr_db: 8.0
+  rs485:
+    min_delay_ms: 5
+    max_delay_ms: 30
+    baud: 9600
+
+scenarios:
+  dir: scenarios
+
+nodes:
+  - sn: N-01
+    name: WiFi 节点 N-01
+    battery: 96
+    rssi: -45
+    link:
+      type: wifi-http
+      rssi_dbm: -45
+      snr_db: 22
+    sensors:
+      - code: S-04
+        name: 空气温度
+        metric: air_temperature
+        unit: "℃"
+        range: [-10, 50]
+        physics:
+          model: diurnal
+          mean: 23.5
+          amplitude: 4.5
+          peak_hour: 14
+          noise_std: 0.15
+
+  - sn: N-02
+    name: WiFi 节点 N-02
+    battery: 94
+    rssi: -48
+    link:
+      type: wifi-http
+      rssi_dbm: -48
+      snr_db: 20
+    sensors:
+      - code: S-05
+        name: 空气湿度
+        metric: air_humidity
+        unit: "%"
+        range: [0, 100]
+        physics:
+          model: sine
+          base: 62.0
+          amplitude: 9.0
+          period: 18000
+          phase: 70
+          noise_std: 0.3
+
+  - sn: ZB-01
+    name: ZigBee 节点 ZB-01
+    battery: 88
+    rssi: -72
+    link:
+      type: zigbee
+      carrier: udp
+      hops: 2
+      rssi_dbm: -72
+      snr_db: 8.5
+    sensors:
+      - code: S-01
+        name: 土壤温度
+        metric: soil_temperature
+        unit: "℃"
+        range: [5, 40]
+        physics:
+          model: diurnal
+          mean: 22.0
+          amplitude: 2.6
+          peak_hour: 15
+          noise_std: 0.12
+
+  - sn: ZB-02
+    name: ZigBee 休眠节点 ZB-02
+    battery: 91
+    rssi: -76
+    link:
+      type: zigbee
+      carrier: udp
+      hops: 3
+      route: [R-ZB-1, R-ZB-2]
+      sleep_interval_sec: 12      # 休眠 12 秒后集中上报一次
+      rssi_dbm: -76
+      snr_db: 7.0
+    sensors:
+      - code: S-06
+        name: 光照强度
+        metric: light
+        unit: lux
+        range: [0, 100000]
+        physics:
+          model: light
+          max: 52000
+          min: 0
+          sunrise: 6
+          sunset: 18
+          noise_std: 120
+          clamp: true
+
+  - sn: LORA-01
+    name: LoRa 节点 LORA-01
+    battery: 85
+    rssi: -112
+    link:
+      type: lora
+      loss_rate: 0.10            # 5%–15% 丢包，默认 10%
+      min_delay_ms: 200
+      max_delay_ms: 2000
+      rssi_dbm: -112
+      snr_db: 7.5
+      max_retries: 3
+    sensors:
+      - code: S-02
+        name: 土壤湿度
+        metric: soil_moisture
+        unit: "%"
+        range: [0, 100]
+        physics:
+          model: soil_moisture
+          initial: 58.0
+          evaporation_per_hour: 12.0
+          irrigation_per_sec: 0.35
+          noise_std: 0.15
+          clamp: true
+
+  - sn: LORA-02
+    name: LoRa 节点 LORA-02
+    battery: 82
+    rssi: -118
+    link:
+      type: lora
+      loss_rate: 0.12
+      min_delay_ms: 200
+      max_delay_ms: 2000
+      rssi_dbm: -118
+      snr_db: 4.2
+      max_retries: 3
+    sensors:
+      - code: S-07
+        name: 风速
+        metric: wind_speed
+        unit: m/s
+        range: [0, 20]
+        physics:
+          model: sine
+          base: 4.4
+          amplitude: 1.2
+          period: 7200
+          phase: 50
+          noise_std: 0.2
+
+  - sn: RS485-01
+    name: RS485 节点 RS485-01
+    battery: 99
+    rssi: -40
+    link:
+      type: rs485
+      addr: 11
+      baud: 9600
+      min_delay_ms: 5
+      max_delay_ms: 30
+    sensors:
+      - code: S-03
+        name: 土壤 pH
+        metric: soil_ph
+        unit: pH
+        range: [3, 10]
+        physics:
+          model: sine
+          base: 6.6
+          amplitude: 0.28
+          period: 28800
+          phase: 20
+          noise_std: 0.02
+
+  - sn: RS485-02
+    name: RS485 节点 RS485-02
+    battery: 99
+    rssi: -40
+    link:
+      type: rs485
+      addr: 12
+      baud: 9600
+      min_delay_ms: 5
+      max_delay_ms: 30
+    sensors:
+      - code: S-08
+        name: 风向
+        metric: wind_direction
+        unit: "°"
+        range: [0, 360]
+        physics:
+          model: sine
+          base: 150.0
+          amplitude: 50.0
+          period: 10800
+          phase: 30
+          noise_std: 3.0
