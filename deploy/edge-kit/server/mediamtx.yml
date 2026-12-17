@@ -1,0 +1,61 @@
+# micro-farm 香港服务器 MediaMTX 配置（适用于 MediaMTX v1.22.x）
+# 安装位置：/etc/mediamtx/mediamtx.yml
+#   RTSP 推流/拉流：:8554（只启用 TCP，适合云服务器 NAT 与受限网络）
+#   HLS  观看地址 ：:8888 -> http://8.210.39.250:8888/farm/cam1/index.m3u8
+# 修改后：sudo systemctl restart mediamtx
+
+logLevel: info
+logDestinations: [stdout]
+
+# 关闭本次演示用不到的协议与接口，减少公网暴露面
+api: false
+metrics: false
+pprof: false
+playback: false
+rtmp: false
+webrtc: false
+srt: false
+moq: false
+
+rtsp: true
+rtspTransports: [tcp]
+rtspEncryption: "no"
+rtspAddress: :8554
+
+hls: true
+hlsAddress: :8888
+hlsEncryption: false
+hlsAllowOrigins: ["*"]
+# 有推流时持续生成切片，观众首次打开更快出画面
+hlsAlwaysRemux: true
+# mpegts 兼容性最好（hls.js / Safari 原生 / 各类播放器均可），配合 2 秒 IDR 延迟约 4~6 秒
+hlsVariant: mpegts
+hlsSegmentCount: 5
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsSegmentMaxSize: 50M
+hlsDirectory: ""
+hlsMuxerCloseAfter: 60s
+
+authMethod: internal
+authInternalUsers:
+  # 默认：匿名可读 HLS/RTSP，匿名可向任意路径推流（演示最省事）。
+  # 注意：8554 暴露公网时，任何人都能向 /farm/cam1 推流覆盖画面。
+  # 如需加固：删掉下面 any 的 publish 权限，启用 edge 账号，并给 RTSP_URL 加用户名密码，例如
+  #   rtsp://edge:请改强密码@8.210.39.250:8554/farm/cam1
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: read
+      - action: playback
+      - action: publish
+  # - user: edge
+  #   pass: change-me-strong-password
+  #   ips: []
+  #   permissions:
+  #     - action: publish
+
+paths:
+  # 任意路径按需接收，推流路径为 farm/cam1
+  all_others:

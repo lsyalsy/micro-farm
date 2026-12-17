@@ -1,0 +1,4 @@
+# 网关运行时只依赖 Python 3.9+ 标准库，无需 pip install。
+# 可选：系统若已安装 PyYAML，会自动用它解析 config.yaml；
+# 未安装时使用 gateway.py 内置的 YAML 子集解析器（覆盖本项目 config.yaml 的全部写法）。
+# PyYAML>=6.0
