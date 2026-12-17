@@ -79,9 +79,10 @@ function renderSensors(latest) {
   $("sensorList").innerHTML = SENSOR_ORDER.map(([key, icon, cls]) => {
     const item = latest[key] || {};
     const digits = ["soil_ph", "soil_n", "soil_p", "soil_k"].includes(key) ? 2 : 1;
-    return `<div class="sensor-row ${cls || ""}">
+    const stale = !!item.stale;
+    return `<div class="sensor-row ${cls || ""}${stale ? " stale" : ""}" title="${stale ? "设备离线，该指标已过期（降级展示）" : ""}">
       <span class="sensor-ico"><svg><use href="#${icon}"></use></svg></span>
-      <span class="label">${item.name || key}</span>
+      <span class="label">${item.name || key}${stale ? '<em class="stale-tag">已过期</em>' : ""}</span>
       <span class="val">${fmt(item.value, digits)}<i>${item.unit || ""}</i></span>
     </div>`;
   }).join("");
@@ -149,7 +150,9 @@ function cameraTile(cam) {
   tile.className = "video-card";
   tile.dataset.id = cam.camera_id;
   const hint = !cam.configured ? "管理端配置视频流地址"
-    : (cam.source_type === "upload" && !cam.live ? "等待最新画面" : "等待摄像头画面");
+    : (cam.source_type === "upload"
+      ? (cam.online ? "等待最新画面" : "超过时限无新画面，已清空历史帧")
+      : "等待摄像头画面");
   tile.innerHTML = `
     <img class="cam-feed" alt="${esc(cam.name || "摄像头")}">
     <div class="cam-offline"><span><b>未连接</b><small>${hint}</small></span></div>
@@ -181,7 +184,7 @@ function stopCameraFeed(img) {
     img.dataset.objectUrl = "";
   }
   img.removeAttribute("src");
-  img.closest(".video-card")?.classList.remove("online");
+  img.closest(".video-card")?.classList.remove("online", "has-last-frame");
 }
 
 function stopAllCameraFeeds() {
@@ -198,7 +201,7 @@ function updateCameraTile(cam) {
   const img = tile.querySelector(".cam-feed");
   const hint = !cam.configured ? "管理端配置视频流地址"
     : (cam.source_type === "upload"
-      ? (cam.online ? "正在接收最新画面" : "等待最新画面")
+      ? (cam.online ? "正在接收最新画面" : "超过时限无新画面，已清空历史帧")
       : (cam.online ? "正在建立图传连接" : "摄像头画面未连接"));
   tile.querySelector(".cam-offline small").textContent = hint;
 
@@ -208,6 +211,12 @@ function updateCameraTile(cam) {
   }
 
   if (cam.source_type === "upload" && !cam.live) {
+    // 离线或无新帧时清空历史画面，只保留明确占位，不再叠加旧帧
+    if (!cam.online || !cam.frame_url) {
+      stopCameraFeed(img);
+      img.dataset.mode = "upload";
+      return;
+    }
     if (img.dataset.mode !== "upload") stopCameraFeed(img);
     img.dataset.mode = "upload";
     const generation = (Number(img.dataset.generation) || 0) + 1;
@@ -220,7 +229,9 @@ function updateCameraTile(cam) {
     })
       .then((res) => {
         if (!res.ok) throw new Error("尚无画面");
-        cam.online = res.headers.get("X-Camera-Online") === "1";
+        const online = res.headers.get("X-Camera-Online") === "1";
+        cam.online = online;
+        if (!online) throw new Error("画面已过期");
         return res.blob();
       })
       .then((blob) => {
@@ -237,7 +248,9 @@ function updateCameraTile(cam) {
       })
       .catch((err) => {
         if (err.name === "AbortError") return;
-        if (Number(img.dataset.generation) === generation) tile.classList.remove("online");
+        if (Number(img.dataset.generation) === generation) {
+          stopCameraFeed(img);
+        }
       });
     return;
   }

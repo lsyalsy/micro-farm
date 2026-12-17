@@ -27,7 +27,7 @@ nginx（香港 ECS）→ gunicorn + Flask（127.0.0.1:8000）→ SQLite（/opt/m
 ```
 
 - 设备上报是**设备主动出站**，热点/局域网 NAT 不影响，可直接连香港服务器；
-- 摄像头是 **Flask 主动拉流**，云端通过 frp 隧道访问电脑端统一摄像头服务，再同源代理给浏览器；
+- 摄像头是 **Flask 主动拉流**，云端通过 frp 隧道访问电脑端统一摄像头服务，再同源代理给浏览器；HLS 播放地址按 `cam/cam1` 路径核对（`http://8.210.39.250:8888/cam/cam1/index.m3u8`，详见 `deploy/edge-kit/server/HLS_SCREEN.md`）；
 - 网页端只有一套代码；管理端按 `farm_id` 管理，大屏默认汇总展示所有公开农园，不标注采集终端类型。
 
 ## 双微农园数据源
@@ -67,7 +67,7 @@ micro-farm/
 │   ├── requirements.txt
 │   ├── templates/            # login.html / dashboard.html / screen.html
 │   ├── static/               # 样式、脚本、favicon、离线封面与视频占位图
-│   ├── tests/                # pytest 用例（73 条，含模拟器与多协议链路）
+│   ├── tests/                # pytest 用例（79 条，含模拟器与多协议链路）
 │   ├── tools/                # 分组初始化、frp 服务端模板（模拟器统一在 simulator/）
 │   └── deploy/               # systemd 与 nginx 部署配置模板
 ├── hardware/                 # ESP32-S3 MicroPython 固件
@@ -151,7 +151,7 @@ $env:TEST_DB_BACKEND="sqlite"
 & "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pytest -q
 ```
 
-当前 73 条用例，覆盖登录锁定、会话、RBAC、园区、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD 与地址规范化、用户删除规则、病虫害识别与审计，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API 和多协议链路（WiFi/ZigBee/LoRa/RS485）等场景。
+当前 79 条用例，覆盖登录锁定、会话、RBAC、园区、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD 与地址规范化、用户删除规则、病虫害识别与审计，以及大屏离线摄像头清帧与设备/指标口径一致性、模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API 和多协议链路（WiFi/ZigBee/LoRa/RS485）等场景。
 
 ## 硬件与本地模拟
 

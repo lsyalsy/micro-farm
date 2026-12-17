@@ -563,3 +563,22 @@ def test_backend_e2e_telemetry_dedupe_alarm_and_irrigation(tmp_path):
     tasks = client.get("/api/irrigation/tasks?farm_id=1").get_json()["data"]
     task = next(t for t in tasks if t["task_id"] == task_id)
     assert task["status"] == 1  # done
+
+
+def test_snapshot_exposes_last_report_ok():
+    st, tr = make_engine()
+    try:
+        snap = st.snapshot()
+        assert "last_report_ok" in snap
+        assert snap["last_report_ok"] is None
+        st.tick()
+        snap2 = st.snapshot()
+        assert snap2["last_report_ok"] is True
+        assert snap2["connected"] is True
+        tr.fail = True
+        st.force_report_now()
+        st.step(1)
+        snap3 = st.snapshot()
+        assert snap3["last_report_ok"] is False
+    finally:
+        st.close()
