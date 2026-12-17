@@ -146,11 +146,10 @@ app/
 
 ```powershell
 cd app
-$env:TEST_DB_BACKEND="sqlite"
-& "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pytest -q
+& "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pytest -q tests
 ```
 
-SQLite 用例在临时目录创建独立数据库；SQL Server 用例重建 `MicroFarmTest`，均不会影响正式数据。当前共 40 条用例，覆盖登录锁定、会话、RBAC、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入等场景。
+测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 47 条用例，覆盖登录锁定、会话、RBAC、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入等场景。
 
 ## 6. 主要接口
 

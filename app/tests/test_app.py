@@ -1,7 +1,6 @@
 # -*- coding: utf-8 -*-
-"""微农云智原型接口与功能测试（pytest + Flask test client + SQL Server）。"""
+"""微农云智原型接口与功能测试（pytest + Flask test client + 临时 SQLite）。"""
 import io
-import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -12,25 +11,13 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import db as dbx  # noqa: E402
 from app import create_app  # noqa: E402
 
-DB_CONFIG = {
-    "DB_SERVER": os.environ.get("TEST_DB_SERVER", "localhost"),
-    "DB_NAME": os.environ.get("TEST_DB_NAME", "MicroFarmTest"),
-    "DB_DRIVER": os.environ.get("DB_DRIVER", "ODBC Driver 17 for SQL Server"),
-    "DB_TRUSTED_CONNECTION": os.environ.get("DB_TRUSTED_CONNECTION", "yes"),
-}
-
-
 @pytest.fixture()
 def app(tmp_path):
-    if os.environ.get("TEST_DB_BACKEND", "sqlserver").lower() == "sqlite":
-        # 使用临时 SQLite 文件测试，每个用例独立建库
-        db_config = {
-            "DB_BACKEND": "sqlite",
-            "DB_PATH": str(tmp_path / "microfarm_test.db"),
-        }
-    else:
-        dbx.reset_database(DB_CONFIG)
-        db_config = DB_CONFIG
+    # 测试统一使用临时 SQLite，每个用例独立建库；绝不连接或重置 SQL Server。
+    db_config = {
+        "DB_BACKEND": "sqlite",
+        "DB_PATH": str(tmp_path / "microfarm_test.db"),
+    }
     app = create_app({
         "TESTING": True,
         "SECRET_KEY": "test-key",

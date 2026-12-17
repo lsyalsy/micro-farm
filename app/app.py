@@ -155,7 +155,7 @@ def create_app(config: dict | None = None) -> Flask:
         DB_TRUSTED_CONNECTION=os.environ.get("DB_TRUSTED_CONNECTION", "yes"),
         DB_USER=os.environ.get("DB_USER", ""),
         DB_PASSWORD=os.environ.get("DB_PASSWORD", ""),
-        DB_BACKEND=os.environ.get("DB_BACKEND", "sqlserver"),
+        DB_BACKEND=os.environ.get("DB_BACKEND", "sqlite"),
         DB_PATH=os.environ.get("DB_PATH", str(BASE_DIR / "microfarm.db")),
         UPLOAD_DIR=str(UPLOAD_DIR),
         JSON_AS_ASCII=False,
@@ -468,7 +468,7 @@ def init_db(config: dict, camera_url: str | None = None) -> None:
     con = dbx.connect(config)
     try:
         ensure_camera_upload_columns(
-            con, str(config.get("DB_BACKEND", dbx.BACKEND_SQLSERVER)).lower())
+            con, str(config.get("DB_BACKEND", dbx.BACKEND_SQLITE)).lower())
         # 用户
         if con.execute("SELECT COUNT(*) FROM sys_user").fetchone()[0] == 0:
             users = [

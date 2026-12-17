@@ -4,11 +4,11 @@
 - Farm 1 -> Computer微农园：电脑端模拟器按真实协议上报，摄像头走本地视频源
 - Farm 2 -> SMU微农园：真实 ESP32 传感器/执行器/摄像头
 
-运行（本地，默认与 app.py 一致使用 SQL Server）：
+运行（本地，默认使用 SQLite）：
     cd app
     python tools/setup_groups.py
 
-运行（服务器，SQLite 后端）：
+运行（服务器，指定 SQLite 数据文件）：
     cd /opt/microfarm
     DB_BACKEND=sqlite DB_PATH=/opt/microfarm/data/microfarm.db \
         .venv/bin/python tools/setup_groups.py
@@ -27,7 +27,7 @@ import db as dbx  # noqa: E402
 
 def load_config() -> dict:
     return {
-        "DB_BACKEND": os.environ.get("DB_BACKEND", dbx.BACKEND_SQLSERVER),
+        "DB_BACKEND": os.environ.get("DB_BACKEND", dbx.BACKEND_SQLITE),
         "DB_PATH": os.environ.get("DB_PATH", str(BASE_DIR / "microfarm.db")),
         "DB_SERVER": os.environ.get("DB_SERVER", "localhost"),
         "DB_NAME": os.environ.get("DB_NAME", "MicroFarm"),

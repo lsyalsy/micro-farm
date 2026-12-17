@@ -143,11 +143,10 @@ $env:DB_BACKEND="sqlite"
 
 ```powershell
 cd app
-$env:TEST_DB_BACKEND="sqlite"
-& "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pytest -q
+& "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pytest -q tests
 ```
 
-当前 35 条用例，覆盖登录锁定、会话、RBAC、园区、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD 与地址规范化、用户删除规则、病虫害识别与审计等场景。
+当前 47 条用例，覆盖登录锁定、会话、RBAC、园区、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD 与地址规范化、用户删除规则、病虫害识别与审计等场景。
 
 ## 硬件与本地模拟
 
