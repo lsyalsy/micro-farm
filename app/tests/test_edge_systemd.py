@@ -2,6 +2,7 @@
 """VM 边缘网关 systemd 单元、安装脚本与 README 的静态/沙箱校验测试。"""
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -40,17 +41,25 @@ def test_edge_kit_systemd_units_and_scripts(tmp_path):
     assert "rm -f \"/etc/systemd/system/$unit\"" in uninstall_sh
     assert "--purge" in uninstall_sh
 
-    for script in (systemd_dir / "install_services.sh", systemd_dir / "uninstall_services.sh"):
-        res = subprocess.run(["bash", "-n", str(script)], capture_output=True, text=True)
-        assert res.returncode == 0, res.stderr
+    # systemd 脚本面向 Linux：Windows 的 bash 通常是 WSL 占位程序，无法校验 Windows 路径脚本
+    bash = shutil.which("bash") if os.name != "nt" else None
+    if bash:
+        for script in (systemd_dir / "install_services.sh", systemd_dir / "uninstall_services.sh"):
+            res = subprocess.run([bash, "-n", str(script)], capture_output=True, text=True,
+                                 encoding="utf-8", errors="replace")
+            assert res.returncode == 0, res.stderr
+    elif os.name != "nt":
+        pytest.fail("未找到可用的 bash，无法校验 systemd 脚本语法")
 
     # 渲染占位符后用 systemd-analyze verify 校验（无 systemd 时跳过并保留静态断言）
     analyze = shutil.which("systemd-analyze")
     if not analyze:
-        pytest.skip("沙箱未安装 systemd-analyze，已完成静态校验")
+        pytest.skip("当前环境未安装 systemd-analyze，已完成静态断言校验")
     kit_dir = (ROOT / "deploy" / "edge-kit").resolve()
-    run_user = subprocess.run(["id", "-un"], capture_output=True, text=True, check=True).stdout.strip()
-    run_group = subprocess.run(["id", "-gn"], capture_output=True, text=True, check=True).stdout.strip()
+    run_user = subprocess.run(["id", "-un"], capture_output=True, text=True,
+                              encoding="utf-8", errors="replace", check=True).stdout.strip()
+    run_group = subprocess.run(["id", "-gn"], capture_output=True, text=True,
+                               encoding="utf-8", errors="replace", check=True).stdout.strip()
     python_bin = shutil.which("python3") or "/usr/bin/python3"
     env_file = tmp_path / "video.env"
     env_file.write_text("WIN_HOST=192.0.2.10\nSTREAM_PATH=cam/cam1\n", encoding="utf-8")
@@ -68,7 +77,8 @@ def test_edge_kit_systemd_units_and_scripts(tmp_path):
         path.write_text(text, encoding="utf-8")
         assert "@" not in path.read_text(encoding="utf-8").replace("Documentation=", "")
         rendered.append(str(path))
-    verify = subprocess.run([analyze, "verify", *rendered], capture_output=True, text=True)
+    verify = subprocess.run([analyze, "verify", *rendered], capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
     assert verify.returncode == 0, verify.stderr + verify.stdout
 
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import random
 import threading
 import time
@@ -84,6 +85,8 @@ class SimState:
         self.started_at = self.clock.now()
         self.running = True
         self.paused = False
+        # 服务进程内设置该路径后，“暂停所有输出”会同步暂停独立视频子进程
+        self.pause_flag_path: str | None = None
 
         self.nodes = cfg.get("nodes", [])
         self.node_by_sn = node_map(cfg)
@@ -394,30 +397,51 @@ class SimState:
         self.log_event(f"调参：{json.dumps(applied, ensure_ascii=False)}")
         return applied
 
+    def _set_output_pause_flag(self, paused: bool) -> None:
+        path = self.pause_flag_path
+        if not path:
+            return
+        try:
+            if paused:
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(str(os.getpid()))
+            else:
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+        except OSError:
+            pass
+
     def control(self, action: str) -> tuple[bool, str]:
         action = str(action or "").lower()
         if action == "start":
             self.running = True
             self.paused = False
             self.clock.resume()
+            self._set_output_pause_flag(False)
             self.log_event("模拟器已启动")
             return True, "模拟器已启动"
         if action == "pause":
             self.paused = True
             self.clock.pause()
-            self.log_event("模拟器已暂停")
-            return True, "模拟器已暂停"
+            self._set_output_pause_flag(True)
+            self.log_event("已暂停所有输出（遥测 / 心跳 / 指令 / 视频）")
+            return True, "已暂停所有输出"
         if action == "resume":
+            self.running = True
             self.paused = False
             self.clock.resume()
-            self.log_event("模拟器已恢复")
-            return True, "模拟器已恢复"
+            self._set_output_pause_flag(False)
+            self.log_event("已恢复所有输出")
+            return True, "已恢复所有输出"
         if action == "stop":
             self.running = False
             self.paused = True
             self.clock.pause()
-            self.log_event("模拟器已停止")
-            return True, "模拟器已停止"
+            self._set_output_pause_flag(True)
+            self.log_event("模拟器已停止（所有输出已暂停）")
+            return True, "模拟器已停止（所有输出已暂停）"
         return False, "未知控制动作"
 
     def step(self, seconds: float) -> None:
@@ -467,15 +491,18 @@ class SimState:
                 self.log_event("网关恢复在线，准备补传本地缓存", "ok")
         return removed
 
-    def force_report_now(self) -> None:
-        now = self.clock.now()
+    def force_report_now(self) -> bool:
         with self.lock:
+            if not self.running or self.paused:
+                return False
+            now = self.clock.now()
             for sn in self.active_node_sns:
                 self.next_telemetry_at[sn] = now
                 self.next_heartbeat_at[sn] = now
             self.next_command_at = min(self.next_command_at, now)
         self.report_event.set()
         self.force_heartbeat.set()
+        return True
 
     def start_scenario(self, name: str, speed: float | None = None) -> tuple[bool, str, dict | None]:
         sc = load_scenario(self.config, name)
@@ -869,7 +896,8 @@ class SimState:
     def tick(self, now: float | None = None) -> None:
         now = self.clock.now() if now is None else float(now)
         with self.lock:
-            if not self.running:
+            # 暂停所有输出：不积分、不上报、不轮询指令、不回执、不补传队列
+            if not self.running or self.paused:
                 return
         # 1) 故障到期恢复
         expired = self.faults.tick(now)

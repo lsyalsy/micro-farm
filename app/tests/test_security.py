@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import io
 import json
+import os
 import sys
 from pathlib import Path
 
@@ -96,7 +97,9 @@ def test_secret_key_persists_instance_file_and_session_survives_restart(tmp_path
     app1 = app_mod.create_app(cfg)
     assert key_file.is_file()
     assert key_file.read_text(encoding="utf-8").strip() == app1.config["SECRET_KEY"]
-    assert (key_file.stat().st_mode & 0o777) == 0o600
+    # Windows NTFS 不保留 POSIX 0o600 权限位，仅在类 Unix 平台断言
+    if os.name != "nt":
+        assert (key_file.stat().st_mode & 0o777) == 0o600
 
     app2 = app_mod.create_app(cfg)
     assert app2.config["SECRET_KEY"] == app1.config["SECRET_KEY"]

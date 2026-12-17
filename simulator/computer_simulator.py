@@ -292,8 +292,13 @@ def refresh_cameras(state: SimState) -> None:
 
 def camera_poll_loop(state: SimState) -> None:
     while True:
+        if state.paused:
+            time.sleep(0.5)
+            continue
         refresh_cameras(state)
-        time.sleep(10)
+        end = time.time() + 10
+        while time.time() < end and not state.paused:
+            time.sleep(0.25)
 
 
 # ------------------------------------------------ 本地控制面板 HTTP 服务
@@ -520,6 +525,9 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._json({"ok": True, "message": "已恢复全部为自动模型"})
             return
         if path == "/api/report-now":
+            if state.paused or not state.running:
+                self._json({"ok": False, "message": "已暂停所有输出，请先点击“恢复所有输出”"}, 409)
+                return
             state.force_report_now()
             self._json({"ok": True, "message": "已触发立即上报"})
             return
@@ -593,6 +601,7 @@ def start_video_server(manager: camera_service.VideoManager | None, port: int) -
         return None
     try:
         handler = camera_service.make_video_handler(manager)
+        camera_service.start_pause_watcher(manager)
         server = ThreadingHTTPServer(("127.0.0.1", port), handler)
         server.daemon_threads = True
         thread = threading.Thread(target=server.serve_forever, name="sim-video", daemon=True)
@@ -631,6 +640,9 @@ def run(args) -> None:
         seed=args.seed, speed=args.speed,
     )
     state.url = url
+    # 同步暂停标志：本进程与 8201~8203 分区视频子进程共用同一标志文件
+    state.pause_flag_path = camera_service.PAUSE_FILE
+    camera_service.set_output_paused(False)
     print("=" * 60)
     print(f"Computer微农园 配置驱动模拟器 -> {url}")
     print(f"角色: {state.role}；节点: {', '.join(state.active_node_sns)}；"
@@ -688,6 +700,7 @@ def run(args) -> None:
             panel_server.shutdown()
         if video_server:
             video_server.shutdown()
+        camera_service.set_output_paused(False)
         state.close()
 
 

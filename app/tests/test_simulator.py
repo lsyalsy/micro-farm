@@ -484,8 +484,76 @@ def test_panel_http_control_api(monkeypatch):
         assert _http_json(base + "/api/report-now", "POST", {})["ok"]
         html = urllib.request.urlopen(base + "/", timeout=5).read().decode("utf-8")
         assert "faultType" in html and "scenarioSelect" in html
+        assert "btnPauseAll" in html and "outputPausedBanner" in html
     finally:
         server.shutdown()
+
+
+def test_pause_all_outputs_stops_ticks_and_resumes(tmp_path):
+    """暂停所有输出：不上报、不轮询指令、不回执队列，恢复后继续。"""
+    flag = tmp_path / "outputs_paused"
+    st, tr = make_engine(paused=False, telemetry=1, heartbeat=1, command=1)
+    st.pause_flag_path = str(flag)
+    ok, msg = st.control("start")
+    assert ok and not st.paused and not flag.exists()
+    st.tick()
+    sent_before = len(tr.sent)
+    gets_before = tr.gets
+    assert sent_before > 0
+
+    ok, msg = st.control("pause")
+    assert ok and st.paused and "所有输出" in msg
+    assert flag.exists()
+    st.clock.advance(30)
+    for _ in range(5):
+        st.tick()
+    assert len(tr.sent) == sent_before
+    assert tr.gets == gets_before
+    assert st.force_report_now() is False
+    st.tick()
+    assert len(tr.sent) == sent_before
+
+    ok, msg = st.control("resume")
+    assert ok and not st.paused and not flag.exists()
+    st.clock.advance(2)
+    st.tick()
+    assert len(tr.sent) > sent_before
+
+
+def test_video_timeline_freezes_while_outputs_paused(tmp_path, monkeypatch):
+    import camera_service as cs
+
+    fake_time = {"t": 1000.0}
+    monkeypatch.setattr(cs.time, "monotonic", lambda: fake_time["t"])
+    packets = object.__new__(cs.VideoPackets)
+    packets.lock = threading.Lock()
+    packets.pause_lock = threading.Lock()
+    packets._paused = False
+    packets._pause_started = None
+    packets._paused_total = 0.0
+    packets.ready = True
+    packets.frames = [b"f0", b"f1", b"f2", b"f3", b"f4", b"f5"]
+    packets.times = []
+    packets.duration = 1.0
+    packets.effective_fps = 5.0
+    packets.ready_at = 1000.0
+
+    fake_time["t"] = 1000.3
+    idx1, pos1 = packets.timeline_index()
+    packets.set_paused(True)
+    fake_time["t"] = 1001.0
+    idx2, pos2 = packets.timeline_index()
+    assert idx2 == idx1 and pos2 == pos1  # 暂停期间画面与时间轴冻结
+    packets.set_paused(False)
+    fake_time["t"] = 1001.2
+    idx3, _ = packets.timeline_index()
+    assert idx3 > idx2  # 恢复后从原位置继续
+
+    monkeypatch.setattr(cs, "PAUSE_FILE", str(tmp_path / "paused.flag"))
+    cs.set_output_paused(True)
+    assert cs.outputs_paused() is True
+    cs.set_output_paused(False)
+    assert cs.outputs_paused() is False
 
 
 # ---------------------------------------------------------------- 后端端到端

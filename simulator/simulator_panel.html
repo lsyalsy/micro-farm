@@ -4,6 +4,7 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>Computer微农园 · 模拟控制台</title>
+<link rel="icon" href="data:,">
 <style>
   :root{
     --bg:#f4f5f3; --card:#ffffff; --line:#dde2dc; --text:#1d2a24; --muted:#6b7a72;
@@ -207,6 +208,9 @@
   #pausedBanner{display:none;position:sticky;top:0;z-index:20;margin:0 0 10px;padding:10px 14px;border-radius:8px;
     background:#fff3cd;border:1px solid #f0d58c;color:#7a5a00;font-size:13.5px;font-weight:600}
   #pausedBanner.show{display:block}
+  #outputPausedBanner{display:none;position:sticky;top:0;z-index:25;margin:0 0 10px;padding:11px 15px;border-radius:8px;
+    background:#fbeaea;border:1px solid #e3a5a0;color:#8f1f18;font-size:14px;font-weight:700;cursor:pointer}
+  #outputPausedBanner.show{display:block}
 
   /* ================= 大屏视图（独立覆盖层，仿平台 screen.css 配色） ================= */
   #screenView{position:fixed;inset:0;z-index:60;display:none;flex-direction:column;
@@ -318,6 +322,7 @@
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap">
       <button id="btnReport" class="primary">立即上报</button>
+      <button id="btnPauseAll" class="danger">⏸ 暂停所有输出</button>
       <button id="btnScript">默认变化函数</button>
       <button id="btnReset" class="danger">全部恢复自动</button>
       <button id="btnScreen">大屏视图</button>
@@ -326,10 +331,11 @@
   </header>
 
   <div id="alertBanner"></div>
-  <div id="pausedBanner" title="点击恢复刷新">⏸ 已暂停刷新（传感器数值不再更新，视频预览仍会刷新）—— 按 <b>空格</b> 或点这里恢复</div>
+  <div id="outputPausedBanner" title="点击恢复所有输出">⏸ 已暂停所有输出（遥测 / 心跳 / 指令 / 视频均已冻结）—— 点击恢复</div>
+  <div id="pausedBanner" title="点击恢复刷新">⏸ 已暂停本页刷新（仅暂停面板自身刷新，不影响模拟器输出）—— 按 <b>空格</b> 或点这里恢复</div>
   <div class="selfcheck" id="selfCheck"></div>
   <div class="kpi-row" id="kpiRow"></div>
-  <div class="kbd-tip">快捷键：<code>1</code> 正常 · <code>2</code> 干旱 · <code>3</code> 暴雨 · <code>4</code> 高温 · <code>空格</code> 暂停刷新 · <code>R</code> 重置演示 · <code>F</code> 全屏 · <code>V</code> 大屏视图</div>
+  <div class="kbd-tip">快捷键：<code>1</code> 正常 · <code>2</code> 干旱 · <code>3</code> 暴雨 · <code>4</code> 高温 · <code>P</code> 暂停/恢复所有输出 · <code>空格</code> 暂停本页刷新 · <code>R</code> 重置演示 · <code>F</code> 全屏 · <code>V</code> 大屏视图</div>
   <div class="demo-bar" id="demoBar">
     <span class="lbl">演示场景：</span>
     <button type="button" class="scene" data-scene="normal">正常</button>
@@ -362,8 +368,8 @@
           </div>
           <div class="hw-line">
             <button type="button" data-ctrl="start">▶ 启动</button>
-            <button type="button" data-ctrl="pause">⏸ 暂停</button>
-            <button type="button" data-ctrl="resume">继续</button>
+            <button type="button" data-ctrl="pause">⏸ 暂停输出</button>
+            <button type="button" data-ctrl="resume">▶ 继续输出</button>
             <button type="button" data-ctrl="stop">■ 停止</button>
           </div>
           <div class="hw-line">
@@ -452,7 +458,7 @@
       </div>
       <div style="display:flex;gap:8px;align-items:center;margin-top:6px">
         <button type="button" id="btnVideoPause">⏸ 暂停画面</button>
-        <span class="hint">预览每 2 秒取一帧；暂停只停画面刷新，不影响 8200 端口继续供平台拉流</span>
+        <span class="hint">预览每 2 秒取一帧；此处仅暂停本页预览，全量冻结请用顶部“暂停所有输出”</span>
       </div>
       <div class="video-preview" id="videoPreviewBox" style="display:none">
         <img id="videoPreview" alt="本地视频预览">
@@ -687,6 +693,14 @@ function render() {
 
   const banner = $("scriptBanner");
   banner.classList.toggle("show", !!data.script_active);
+
+  const pausedAll = data.paused === true || data.running === false;
+  $("outputPausedBanner")?.classList.toggle("show", pausedAll);
+  const pauseAllBtn = $("btnPauseAll");
+  if (pauseAllBtn) {
+    pauseAllBtn.textContent = pausedAll ? "▶ 恢复所有输出" : "⏸ 暂停所有输出";
+    pauseAllBtn.className = pausedAll ? "primary" : "danger";
+  }
 
   renderSensors();
   renderBanner();
@@ -1233,7 +1247,7 @@ let videoPaused = false;
 $("pausedBanner").addEventListener("click", () => {
   pausedRefresh = false;
   $("pausedBanner").classList.remove("show");
-  toast("已恢复刷新");
+  toast("已恢复本页刷新");
 });
 $("btnVideoPause").addEventListener("click", () => {
   videoPaused = !videoPaused;
@@ -1252,7 +1266,10 @@ document.addEventListener("keydown", (e) => {
     e.preventDefault();
     pausedRefresh = !pausedRefresh;
     $("pausedBanner").classList.toggle("show", pausedRefresh);
-    toast(pausedRefresh ? "已暂停刷新（视频仍会刷新）" : "已恢复刷新");
+    toast(pausedRefresh ? "已暂停本页刷新（不影响模拟器输出）" : "已恢复本页刷新");
+  } else if (e.key === "p" || e.key === "P") {
+    const action = (!data || data.running === false) ? "start" : (data.paused ? "resume" : "pause");
+    simControlAction(`/api/control/${action}`, {});
   } else if (e.key === "r" || e.key === "R") {
     doDemoReset();
   } else if (e.key === "f" || e.key === "F") {
@@ -1424,7 +1441,8 @@ function renderVideo() {
   const percent = st.status === "ready" ? (st.timeline_percent || 0) : ((st.progress || 0) * 100);
   $("timelineBar").style.width = Math.max(0, Math.min(100, percent)) + "%";
   if (st.status === "ready") {
-    $("timelinePos").textContent = `时间轴 ${Number(st.timeline_pos || 0).toFixed(1)}s / ${st.duration}s`;
+    $("timelinePos").textContent = `时间轴 ${Number(st.timeline_pos || 0).toFixed(1)}s / ${st.duration}s` +
+      (st.paused ? " · 已暂停输出" : "");
     $("timelineInfo").textContent = `${st.decoded}/${st.total} 帧数据包 · 循环按时间轴输出`;
   } else if (st.status === "decoding") {
     $("timelinePos").textContent = "正在解码准备数据包…";
@@ -1440,7 +1458,7 @@ function renderVideo() {
   if (st.status === "ready") {
     box.style.display = "";
     const now = Date.now();
-    if (!videoPaused && now - lastFrameRefresh > 2000) {
+    if (!videoPaused && !st.paused && now - lastFrameRefresh > 2000) {
       lastFrameRefresh = now;
       $("videoPreview").src = `/api/video/frame?t=${now}`;
     }
@@ -1669,6 +1687,11 @@ async function simControlAction(url, payload) {
 document.querySelectorAll("[data-ctrl]").forEach((btn) => {
   btn.addEventListener("click", () => simControlAction(`/api/control/${btn.dataset.ctrl}`, {}));
 });
+$("btnPauseAll")?.addEventListener("click", () => {
+  const action = (!data || data.running === false) ? "start" : (data.paused ? "resume" : "pause");
+  simControlAction(`/api/control/${action}`, {});
+});
+$("outputPausedBanner")?.addEventListener("click", () => simControlAction("/api/control/resume", {}));
 $("btnApplySpeed")?.addEventListener("click", () =>
   simControlAction("/api/params", { speed: Number($("speedInput").value) }));
 $("btnApplyParams")?.addEventListener("click", () => {

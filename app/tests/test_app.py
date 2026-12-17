@@ -999,14 +999,30 @@ def test_screen_camera_offline_clears_stale_frame_contract(client):
     assert client.delete(f"/api/cameras/{camera_id}").status_code == 200
 
 
-def test_gitignore_allows_deploy_directory():
+def test_gitignore_allows_deploy_directory(tmp_path):
+    import shutil
     import subprocess
-    from pathlib import Path as _Path
-    root = _Path(__file__).resolve().parents[2]
+    root = Path(__file__).resolve().parents[2]
     gitignore = (root / ".gitignore").read_text(encoding="utf-8")
     assert "!/deploy/" in gitignore
-    result = subprocess.run(["git", "check-ignore", "-q", "deploy/new-service.conf"],
-                            cwd=str(root))
+    git = shutil.which("git")
+    assert git, "未找到 git，无法校验 .gitignore"
+    # codeload 源码包目录不含 .git；此时在临时 git 仓库中按同一份 .gitignore 验证
+    probe = subprocess.run([git, "rev-parse", "--is-inside-work-tree"], cwd=str(root),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if probe.returncode == 0 and probe.stdout.strip() == "true":
+        check_root = root
+    else:
+        check_root = tmp_path
+        (check_root / ".gitignore").write_text(gitignore, encoding="utf-8")
+        (check_root / "deploy").mkdir()
+        (check_root / "deploy" / "new-service.conf").write_text("ok", encoding="utf-8")
+        init = subprocess.run([git, "init", "-q"], cwd=str(check_root),
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
+        assert init.returncode == 0, init.stderr
+    result = subprocess.run([git, "check-ignore", "-q", "deploy/new-service.conf"],
+                            cwd=str(check_root), capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
     assert result.returncode == 1  # 1 表示未被忽略
 
 
@@ -1113,6 +1129,9 @@ def test_camera_status_map_concurrent_cached_and_failure_cooldown(app, client, m
         return "fail-camera" not in url
 
     monkeypatch.setattr(app_mod, "probe_camera", fake_probe)
+    # 隔离 127.0.0.1:8101 直播状态探测：本机未启动该服务且端口丢包时会额外阻塞 1 秒，
+    # 与摄像头并发探测耗时无关。
+    monkeypatch.setattr(app_mod, "async_live_statuses", lambda: {})
     counts = {"writes": 0}
     orig_execute = dbx.Connection.execute
 

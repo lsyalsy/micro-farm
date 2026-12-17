@@ -8,6 +8,9 @@
 !/README.md
 !/LICENSE
 !/.gitignore
+!/start_demo.py
+!/启动演示.bat
+!/停止演示.bat
 
 # Python 缓存与虚拟环境
 __pycache__/
@@ -39,6 +42,9 @@ simulator/logs/
 simulator/videos/
 simulator/__pycache__/
 simulator/zone_videos.json
+simulator/.outputs_paused
+data/
+logs/
 simulator/_*.err
 simulator/_run.log
 hardware/camera/*.local.py

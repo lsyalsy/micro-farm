@@ -29,6 +29,41 @@ from urllib.parse import parse_qs, urlparse
 
 BOUNDARY = "microfarmframe"
 VIDEO_EXTS = (".mp4", ".avi", ".mov", ".mkv", ".webm", ".m4v", ".flv")
+# 与 computer_simulator 同目录；存在该文件时所有本地视频源（含分区独立进程）冻结画面
+PAUSE_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".outputs_paused")
+
+
+def set_output_paused(paused: bool) -> None:
+    try:
+        if paused:
+            with open(PAUSE_FILE, "w", encoding="utf-8") as handle:
+                handle.write(str(os.getpid()))
+        else:
+            try:
+                os.remove(PAUSE_FILE)
+            except FileNotFoundError:
+                pass
+    except OSError:
+        pass
+
+
+def outputs_paused() -> bool:
+    return os.path.exists(PAUSE_FILE)
+
+
+def start_pause_watcher(manager: "VideoManager") -> threading.Thread:
+    """后台跟随暂停标志：即使暂时没有拉流/抓拍请求，暂停恢复也能立即生效。"""
+    def loop():
+        while True:
+            try:
+                manager.sync_pause()
+            except Exception:
+                pass
+            time.sleep(0.25)
+
+    thread = threading.Thread(target=loop, name="video-pause-watch", daemon=True)
+    thread.start()
+    return thread
 
 
 # ---------------------------------------------------------------- 视频解码数据包
@@ -50,6 +85,10 @@ class VideoPackets:
         self.target_fps = max(1.0, min(float(fps), 15.0))
         self.width = width
         self.lock = threading.Lock()
+        self.pause_lock = threading.Lock()
+        self._paused = False
+        self._pause_started: float | None = None
+        self._paused_total = 0.0
         self.frames: list[bytes] = []
         self.times: list[float] = []
         self.decoded = 0
@@ -73,6 +112,18 @@ class VideoPackets:
         self.total_expected = max(1, math.ceil(self.src_frames / self.step)) if self.src_frames else 0
         self.thread = threading.Thread(target=self._decode, args=(cap,), daemon=True)
         self.thread.start()
+
+    def set_paused(self, paused: bool) -> None:
+        """冻结/恢复视频时间轴：暂停期间始终返回同一帧，恢复后从原位置继续。"""
+        with self.pause_lock:
+            if paused and not self._paused:
+                self._paused = True
+                self._pause_started = time.monotonic()
+            elif not paused and self._paused:
+                if self._pause_started is not None:
+                    self._paused_total += max(0.0, time.monotonic() - self._pause_started)
+                self._pause_started = None
+                self._paused = False
 
     def _process(self, frame, idx: int):
         cv2 = self._cv2
@@ -125,12 +176,19 @@ class VideoPackets:
         return min(0.99, self.decoded / max(total, 1))
 
     def timeline_index(self) -> tuple[int | None, float]:
-        """返回当前全局时间轴对应的包下标与时间轴秒数。"""
+        """返回当前全局时间轴对应的包下标与时间轴秒数（暂停时冻结）。"""
+        now = time.monotonic()
         with self.lock:
             if not self.ready or not self.frames or self.ready_at is None:
                 return None, 0.0
             duration = max(self.duration, 0.1)
-            pos = (time.monotonic() - self.ready_at) % duration
+            with self.pause_lock:
+                if self._paused:
+                    reference = self._pause_started if self._pause_started is not None else now
+                    elapsed = reference - self.ready_at - self._paused_total
+                else:
+                    elapsed = now - self.ready_at - self._paused_total
+            pos = max(0.0, elapsed) % duration
             idx = min(len(self.frames) - 1, max(0, int(pos * self.effective_fps)))
             return idx, pos
 
@@ -155,6 +213,7 @@ class VideoManager:
         self.file_name = ""
         self.file_size = 0
         self.error = ""
+        self._paused = False
 
     def load(self, path: str, display_name: str = "", size: int = 0) -> tuple[bool, str]:
         try:
@@ -170,6 +229,7 @@ class VideoManager:
             self.error = ""
             self.file_name = display_name or os.path.basename(path)
             self.file_size = size or (os.path.getsize(path) if os.path.exists(path) else 0)
+            self.sync_pause()
         return True, "已开始解码"
 
     def update(self) -> None:
@@ -186,8 +246,19 @@ class VideoManager:
                 self.status = "ready"
                 self.decoding = None
 
+    def sync_pause(self, paused: bool | None = None) -> bool:
+        """把“暂停所有输出”标志同步到当前视频时间轴。"""
+        paused = outputs_paused() if paused is None else bool(paused)
+        with self.lock:
+            self._paused = paused
+            targets = [p for p in (self.current, self.decoding) if p is not None]
+        for packets in targets:
+            packets.set_paused(paused)
+        return paused
+
     def current_and_index(self) -> tuple[VideoPackets | None, int | None, float]:
         self.update()
+        self.sync_pause()
         with self.lock:
             packets = self.current
         if packets is None:
@@ -197,12 +268,14 @@ class VideoManager:
 
     def snapshot(self) -> bytes | None:
         self.update()
+        self.sync_pause()
         with self.lock:
             packets = self.current
         return packets.snapshot() if packets else None
 
     def state(self) -> dict:
         self.update()
+        self.sync_pause()
         with self.lock:
             decoding = self.decoding
             current = self.current
@@ -235,6 +308,7 @@ class VideoManager:
             "width": self.width,
             "error": error,
             "target_fps": self.fps,
+            "paused": bool(self._paused),
         }
 
 
@@ -289,7 +363,8 @@ def make_video_handler(manager: VideoManager):
             if jpg is None:
                 st = manager.state()
                 msg = st.get("error") or ("视频正在解码" if st["status"] == "decoding" else "未上传视频")
-                self.send_error(503, msg)
+                # HTTP reason 必须为 latin-1，中文说明放到 explain（正文按 UTF-8 输出）
+                self.send_error(503, "Frame Not Ready", explain=msg)
                 return
             self.send_response(200)
             self.send_header("Content-Type", "image/jpeg")
@@ -421,6 +496,7 @@ def main() -> None:
         if not ok:
             print(f"[错误] {msg}")
             sys.exit(2)
+        start_pause_watcher(manager)
         port = args.listen or 8200
         handler = make_video_handler(manager)
         print(f"[OK] 本地视频源: {path}，正在后台解码，监听 0.0.0.0:{port}（{args.fps} fps）")
