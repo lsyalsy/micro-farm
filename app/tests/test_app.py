@@ -1008,3 +1008,149 @@ def test_gitignore_allows_deploy_directory():
     result = subprocess.run(["git", "check-ignore", "-q", "deploy/new-service.conf"],
                             cwd=str(root))
     assert result.returncode == 1  # 1 表示未被忽略
+
+
+def test_screen_dashboard_readonly_batched_queries_and_stale_db_untouched(app, client, monkeypatch):
+    """大屏 GET 不写库（不改设备状态）且 SQL 查询合并为常量级。"""
+    import app as app_mod
+    monkeypatch.setattr(app_mod, "probe_camera", lambda url, timeout=0.8: False)
+    con = dbx.connect(app.config)
+    try:
+        con.execute("UPDATE sensor_node SET status=1, last_heartbeat='2000-01-01 00:00:00' "
+                    "WHERE farm_id=1")
+        con.commit()
+    finally:
+        con.close()
+    counts = {"sql": 0, "writes": 0}
+    orig_execute = dbx.Connection.execute
+    orig_insert = dbx.Connection.insert
+
+    def counting_execute(self, sql, params=()):
+        counts["sql"] += 1
+        if sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE", "REPLACE")):
+            counts["writes"] += 1
+        return orig_execute(self, sql, params)
+
+    def counting_insert(self, sql, params=()):
+        counts["sql"] += 1
+        counts["writes"] += 1
+        return orig_insert(self, sql, params)
+
+    monkeypatch.setattr(dbx.Connection, "execute", counting_execute)
+    monkeypatch.setattr(dbx.Connection, "insert", counting_insert)
+    body = client.get("/api/screen/dashboard?farm_id=1").get_json()
+    assert body["fresh"] is False
+    assert body["summary"]["online_devices"] == 0
+    assert body["device"]["status"] == "offline"
+    assert counts["writes"] == 0
+    assert counts["sql"] <= 12  # 优化前 40 条 SQL + 2 次 UPDATE
+    con = dbx.connect(app.config)
+    try:
+        status = con.execute("SELECT status FROM sensor_node WHERE node_sn='N-01'").fetchone()["status"]
+        assert status == 1  # GET 保持只读，不把数据库状态改掉
+    finally:
+        con.close()
+
+    counts["sql"] = counts["writes"] = 0
+    unified = client.get("/api/screen/dashboard").get_json()
+    assert unified["summary"]["online_devices"] == 0
+    assert counts["writes"] == 0
+    assert counts["sql"] <= 12
+
+
+def test_history_all_merged_into_two_queries(client, monkeypatch):
+    """history/all 由每指标 2 次查询合并为 1 次聚合 + 1 次窗口最新值查询。"""
+    login(client)
+    counts = {"sql": 0}
+    orig_execute = dbx.Connection.execute
+
+    def counting_execute(self, sql, params=()):
+        counts["sql"] += 1
+        return orig_execute(self, sql, params)
+
+    monkeypatch.setattr(dbx.Connection, "execute", counting_execute)
+    res = client.get("/api/farms/1/history/all?hours=24")
+    assert res.status_code == 200
+    data = res.get_json()["data"]
+    assert counts["sql"] <= 2  # 优化前 14×2=28 条 SQL
+    expected_metrics = set(app_mod_screen_metrics()) | {"rainfall_hourly"}
+    assert set(data["series"]) == expected_metrics
+    assert set(data["latest"]) == expected_metrics
+    assert all("points" in item for item in data["series"].values())
+
+
+def app_mod_screen_metrics():
+    import app as app_mod
+    return list(app_mod.SCREEN_METRICS.keys())
+
+
+def test_camera_status_map_concurrent_cached_and_failure_cooldown(app, client, monkeypatch):
+    """摄像头探测并发执行、结果缓存命中不再探测、失败进入冷却期，且 GET 不写库。"""
+    import threading
+    import time
+    import app as app_mod
+
+    con = dbx.connect(app.config)
+    try:
+        for i in range(6):
+            con.execute(
+                "INSERT INTO camera (farm_id, name, stream_url, resolution, status) "
+                "VALUES (1, ?, ?, 'TEST', 0)",
+                (f'并发探测测试{i}', f'http://10.60.0.{i + 1}:81/stream'))
+        con.execute(
+            "INSERT INTO camera (farm_id, name, stream_url, resolution, status) "
+            "VALUES (1, '失败冷却测试', 'http://fail-camera.local/stream', 'TEST', 0)")
+        con.commit()
+    finally:
+        con.close()
+    calls = []
+    lock = threading.Lock()
+
+    def fake_probe(url, timeout=0.8):
+        with lock:
+            calls.append(url)
+        time.sleep(0.05)
+        return "fail-camera" not in url
+
+    monkeypatch.setattr(app_mod, "probe_camera", fake_probe)
+    counts = {"writes": 0}
+    orig_execute = dbx.Connection.execute
+
+    def counting_execute(self, sql, params=()):
+        if sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE", "REPLACE")):
+            counts["writes"] += 1
+        return orig_execute(self, sql, params)
+
+    monkeypatch.setattr(dbx.Connection, "execute", counting_execute)
+
+    t0 = time.perf_counter()
+    first = client.get("/api/cameras?farm_id=1")
+    elapsed = time.perf_counter() - t0
+    assert first.status_code == 200
+    rows = first.get_json()["data"]
+    assert any(c["name"] == "并发探测测试0" and c["online"] is True for c in rows)
+    assert any(c["name"] == "失败冷却测试" and c["online"] is False for c in rows)
+    assert counts["writes"] == 0
+    probed_once = len(calls)
+    assert probed_once >= 7
+    # 并发探测：8 路并行，2 个批次约 100ms；串行至少 probed_once*50ms
+    assert elapsed < probed_once * 0.05 * 0.75
+
+    calls.clear()
+    second = client.get("/api/cameras?farm_id=1")
+    assert second.status_code == 200
+    assert calls == []  # 命中缓存/失败冷却，立即返回且不再探测
+
+    # 失败摄像头冷却期长于普通缓存 TTL：把普通缓存设为 0 后再次请求，失败设备仍不重复探测
+    app.config["CAMERA_PROBE_CACHE_SECONDS"] = 0.0
+    app.config["CAMERA_PROBE_COOLDOWN_SECONDS"] = 60.0
+    # 清掉普通成功摄像头缓存，仅保留失败摄像头冷却记录
+    cache = app.extensions["camera_probe_cache"]["entries"]
+    for cid in list(cache):
+        if cache[cid]["status"] == 1:
+            cache.pop(cid, None)
+    calls.clear()
+    third = client.get("/api/cameras?farm_id=1")
+    assert third.status_code == 200
+    assert not any("fail-camera" in url for url in calls)  # 失败摄像头处于冷却期
+    assert any("10.60.0." in url for url in calls)  # 成功探测缓存过期后重新探测

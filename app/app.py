@@ -28,6 +28,7 @@ import time
 import urllib.error
 import urllib.request
 import uuid
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date, datetime, timedelta
 from functools import wraps
 from pathlib import Path
@@ -163,6 +164,8 @@ def create_app(config: dict | None = None) -> Flask:
         CAMERA_PROBE_TIMEOUT=0.8,
         CAMERA_FRAME_MAX_BYTES=int(os.environ.get("CAMERA_FRAME_MAX_BYTES", str(2 * 1024 * 1024))),
         CAMERA_UPLOAD_FRESH_SECONDS=int(os.environ.get("CAMERA_UPLOAD_FRESH_SECONDS", "45")),
+        CAMERA_PROBE_CACHE_SECONDS=float(os.environ.get("CAMERA_PROBE_CACHE_SECONDS", "5")),
+        CAMERA_PROBE_COOLDOWN_SECONDS=float(os.environ.get("CAMERA_PROBE_COOLDOWN_SECONDS", "15")),
         CAMERA_STREAM_MAX_TOTAL=int(os.environ.get("CAMERA_STREAM_MAX_TOTAL", "16")),
         CAMERA_STREAM_MAX_PER_CAMERA=int(os.environ.get("CAMERA_STREAM_MAX_PER_CAMERA", "4")),
         CAMERA_SNAPSHOT_MAX_FAILURES=int(os.environ.get("CAMERA_SNAPSHOT_MAX_FAILURES", "1")),
@@ -1014,31 +1017,90 @@ def camera_live_active(camera_id: int, async_status: dict | None = None) -> bool
     return disconnected < float(last)
 
 
+def _camera_probe_state() -> dict:
+    state = current_app.extensions.get("camera_probe_cache")
+    if state is None:
+        state = {"lock": threading.Lock(), "entries": {}}
+        current_app.extensions["camera_probe_cache"] = state
+    return state
+
+
+def _camera_probe_ttls() -> tuple[float, float]:
+    cache_seconds = float(current_app.config.get("CAMERA_PROBE_CACHE_SECONDS", 5.0))
+    cooldown_seconds = float(current_app.config.get("CAMERA_PROBE_COOLDOWN_SECONDS", 15.0))
+    return max(0.0, cache_seconds), max(cache_seconds, cooldown_seconds)
+
+
+def camera_status_map(cameras: list, async_statuses: dict | None = None) -> dict[int, int]:
+    """批量计算摄像头在线状态（只读、不写库）。
+
+    - 直传摄像头：按帧新鲜度/直播状态计算；
+    - 普通流摄像头：命中缓存直接复用，未命中时并发探测，失败进入冷却期避免频繁打离线设备。
+    """
+    now = time.time()
+    results: dict[int, int] = {}
+    pending: list[tuple[int, str]] = []
+    state = _camera_probe_state()
+    lock = state["lock"]
+    entries = state["entries"]
+    async_statuses = async_statuses or {}
+    for camera in cameras:
+        camera_id = camera["camera_id"]
+        source_type = camera_source_type(camera)
+        if source_type == "upload":
+            async_status = async_statuses.get(camera_id)
+            live = camera_live_active(camera_id, async_status)
+            status = 1 if (live or camera_frame_fresh(camera)) else 0
+            results[camera_id] = status
+            continue
+        url = camera["stream_url"]
+        if not url:
+            results[camera_id] = 2
+            continue
+        with lock:
+            entry = entries.get(camera_id)
+        if entry and entry.get("url") == url and now < float(entry.get("until", 0)):
+            results[camera_id] = int(entry["status"])
+            continue
+        pending.append((camera_id, url))
+    if pending:
+        cache_seconds, cooldown_seconds = _camera_probe_ttls()
+        workers = min(8, len(pending))
+        with ThreadPoolExecutor(max_workers=workers, thread_name_prefix="camprobe") as pool:
+            futures = {pool.submit(probe_camera, url): (camera_id, url) for camera_id, url in pending}
+            for future in as_completed(futures):
+                camera_id, url = futures[future]
+                try:
+                    online = bool(future.result())
+                except Exception:
+                    online = False
+                status = 1 if online else 0
+                results[camera_id] = status
+                ttl = cache_seconds if online else cooldown_seconds
+                with lock:
+                    entries[camera_id] = {
+                        "url": url, "status": status, "probed_at": now,
+                        "until": now + ttl,
+                    }
+    return results
+
+
 def refresh_camera_status(camera: dbx.Row) -> int:
-    source_type = camera_source_type(camera)
-    if source_type == "upload":
-        status = 1 if camera_frame_fresh(camera) else 0
-    elif not camera["stream_url"]:
-        status = 2
-    else:
-        status = 1 if probe_camera(camera["stream_url"]) else 0
-    if camera["status"] != status:
-        execute("UPDATE camera SET status=? WHERE camera_id=?", (status, camera["camera_id"]))
-    return status
+    """兼容旧调用：返回摄像头状态（只读，不写库）。"""
+    return camera_status_map([camera]).get(camera["camera_id"], 0)
 
 
 def camera_payload(camera: dbx.Row, include_url: bool = False,
-                   async_status: dict | None = None) -> dict:
+                   async_status: dict | None = None,
+                   status: int | None = None) -> dict:
     source_type = camera_source_type(camera)
     is_upload = source_type == "upload"
-    if is_upload and async_status:
-        live = camera_live_active(camera["camera_id"], async_status)
-        if live and camera["status"] != 1:
-            execute("UPDATE camera SET status=1 WHERE camera_id=?", (camera["camera_id"],))
-        status = 1 if live else refresh_camera_status(camera)
-    else:
-        status = refresh_camera_status(camera)
-        live = is_upload and camera_live_active(camera["camera_id"])
+    camera_id = camera["camera_id"]
+    if status is None:
+        status_map = camera_status_map(
+            [camera], {camera_id: async_status} if async_status is not None else None)
+        status = status_map.get(camera_id, 0)
+    live = is_upload and camera_live_active(camera_id, async_status)
     configured = bool(camera["device_token_hash"]) if is_upload else bool(camera["stream_url"])
     last_frame_at = camera["last_frame_at"] if is_upload else None
     if isinstance(last_frame_at, datetime):
@@ -1521,9 +1583,18 @@ def register_routes(app: Flask):
             "WHERE r2.sensor_id=r.sensor_id) ORDER BY s.sensor_id", (cutoff, *farm_args))
         node_sql = " AND farm_id=?" if farm_id > 0 else ""
         node_args = (farm_id,) if farm_id > 0 else ()
-        nodes = query("SELECT status, COUNT(*) AS c FROM sensor_node WHERE 1=1" + node_sql +
-                      " GROUP BY status", node_args)
-        node_map = {r["status"]: r["c"] for r in nodes}
+        nodes = query("SELECT status, last_heartbeat FROM sensor_node WHERE 1=1" + node_sql, node_args)
+        stale_before = datetime.now() - timedelta(seconds=90)
+        node_map: dict[int, int] = {}
+        for node in nodes:
+            is_online = node["status"] == 1 and bool(node["last_heartbeat"])
+            if is_online:
+                try:
+                    is_online = parse_dt(node["last_heartbeat"]) >= stale_before
+                except (TypeError, ValueError):
+                    is_online = False
+            effective_status = 1 if is_online else (2 if node["status"] == 1 else node["status"])
+            node_map[effective_status] = node_map.get(effective_status, 0) + 1
         alarm_sql = " AND a.farm_id=?" if farm_id > 0 else ""
         alarms = query("SELECT a.*, n.node_sn FROM alarm a LEFT JOIN sensor_node n ON n.node_id=a.node_id "
                        "WHERE 1=1" + alarm_sql + " ORDER BY a.created_at DESC LIMIT 8", node_args)
@@ -1582,24 +1653,40 @@ def register_routes(app: Flask):
             bucket = "substr(r.ts, 1, 10)"
         metrics = dict(SCREEN_METRICS)
         metrics["rainfall_hourly"] = ("小时降雨", "mm")
-        series = {}
-        latest = {}
+        metric_names = list(metrics.keys())
+        placeholders = ",".join("?" for _ in metric_names)
         farm_sql = " AND r.farm_id=?" if farm_id > 0 else ""
         farm_args = [farm_id] if farm_id > 0 else []
+        # 1 条聚合查询取全部指标序列，1 条窗口查询取全部指标最新值（合并原 13/14×2 次 N+1）
+        agg_rows = query(
+            f"SELECT s.measure_type AS metric, MIN(r.ts) AS ts, ROUND(AVG(r.value),2) AS value "
+            f"FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+            f"WHERE s.measure_type IN ({placeholders}) AND r.ts>=? AND r.quality<>2{farm_sql} "
+            f"GROUP BY s.measure_type, {bucket} ORDER BY s.measure_type, MIN(r.ts)",
+            tuple(metric_names + [since] + farm_args))
+        points_by_metric = {metric: [] for metric in metric_names}
+        for row in agg_rows:
+            points_by_metric[row["metric"]].append({"ts": row["ts"], "value": row["value"]})
+        series = {
+            metric: {"name": metrics[metric][0], "unit": metrics[metric][1],
+                     "points": points_by_metric[metric]}
+            for metric in metric_names
+        }
+        latest_rows = query(
+            f"SELECT m_metric, m_value, m_ts, m_unit FROM ("
+            f"SELECT s.measure_type AS m_metric, r.value AS m_value, r.ts AS m_ts, s.unit AS m_unit, "
+            f"ROW_NUMBER() OVER (PARTITION BY s.measure_type ORDER BY r.ts DESC, r.reading_id DESC) AS rn "
+            f"FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+            f"WHERE s.measure_type IN ({placeholders}) AND r.quality<>2{farm_sql}"
+            f") latest_metrics WHERE rn=1",
+            tuple(metric_names + farm_args))
+        latest_by_metric = {row["m_metric"]: row for row in latest_rows}
+        latest = {}
         for metric, (name, unit) in metrics.items():
-            rows = query(
-                f"SELECT MIN(r.ts) AS ts, ROUND(AVG(r.value),2) AS value FROM reading r "
-                f"JOIN sensor s ON s.sensor_id=r.sensor_id "
-                f"WHERE s.measure_type=? AND r.ts>=? AND r.quality<>2{farm_sql} "
-                f"GROUP BY {bucket} ORDER BY MIN(r.ts)", tuple([metric, since] + farm_args))
-            series[metric] = {"name": name, "unit": unit, "points": [dict(r) for r in rows]}
-            last = query_one(
-                "SELECT r.value, r.ts, s.unit FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                f"WHERE s.measure_type=? AND r.quality<>2{farm_sql} ORDER BY r.ts DESC LIMIT 1",
-                tuple([metric] + farm_args))
-            latest[metric] = {"name": name, "unit": last["unit"] if last else unit,
-                              "value": round(last["value"], 2) if last else None,
-                              "ts": last["ts"] if last else None}
+            last = latest_by_metric.get(metric)
+            latest[metric] = {"name": name, "unit": last["m_unit"] if last else unit,
+                              "value": round(last["m_value"], 2) if last else None,
+                              "ts": last["m_ts"] if last else None}
         return ok({"farm_id": farm_id, "hours": hours, "series": series, "latest": latest})
 
     def csv_response(filename: str, header: list, rows: list):
@@ -1659,11 +1746,10 @@ def register_routes(app: Flask):
         return ok([dict(r) for r in rows])
 
     def screen_camera_rows():
-        """大屏统一视频：Computer 农园摄像头 + 开发板与 USB 等全部上传摄像头。"""
-        rows = query("SELECT * FROM camera WHERE farm_id=1 ORDER BY camera_id")
-        rows.extend(query(
-            "SELECT * FROM camera WHERE farm_id=2 AND source_type='upload' ORDER BY camera_id"))
-        return rows
+        """大屏统一视频：Computer 农园摄像头 + 开发板与 USB 等全部上传摄像头（单次查询）。"""
+        return query(
+            "SELECT * FROM camera WHERE farm_id=1 OR (farm_id=2 AND source_type='upload') "
+            "ORDER BY CASE WHEN farm_id=1 THEN 0 ELSE 1 END, camera_id")
 
     @app.get("/api/screen/dashboard")
     def api_screen_dashboard():
@@ -1672,8 +1758,11 @@ def register_routes(app: Flask):
         farm_id = request.args.get("farm_id", type=int)
         if raw_farm_id is not None and farm_id is None:
             return fail(42201, "farm_id 必须为整数", 422)
-        mark_stale_devices_offline()
+        # 只读：不在 GET 中 UPDATE 设备状态，按心跳阈值在内存中计算有效在线状态
+        now_dt = datetime.now()
+        node_online_before = now_dt - timedelta(seconds=90)
         cutoff = fresh_cutoff()
+        trend_cutoff = max(cutoff, (now_dt - timedelta(minutes=65)).strftime("%Y-%m-%d %H:%M:%S"))
         public_farms = "SELECT farm_id FROM farm WHERE status=1 AND is_public=1"
         farm = None
         if farm_id is not None:
@@ -1682,64 +1771,81 @@ def register_routes(app: Flask):
                 return fail(40401, "微农园不存在", 404)
             farm_scope = " AND farm_id=?"
             farm_args = (farm_id,)
-            farm_scope_r = " AND r.farm_id=?"
-            farm_args_r = (farm_id,)
             preferred_id = None
         else:
             farm_scope = " AND farm_id IN (" + public_farms + ")"
             farm_args = ()
-            farm_scope_r = " AND r.farm_id IN (" + public_farms + ")"
-            farm_args_r = ()
             pref = query_one(
                 "SELECT farm_id FROM farm WHERE status=1 AND is_public=1 AND farm_id<>1 ORDER BY farm_id LIMIT 1")
             preferred_id = pref["farm_id"] if pref else None
+
+        def effective_online(node) -> bool:
+            if node["status"] != 1 or not node["last_heartbeat"]:
+                return False
+            try:
+                return parse_dt(node["last_heartbeat"]) >= node_online_before
+            except (TypeError, ValueError):
+                return False
+
+        # 1 条查询取节点列表：同时用于设备在线数、设备卡片与逐指标在线判定（替代原 mark_stale 写库 + 3 次查询）
+        node_rows = query(
+            "SELECT node_id, node_sn, location, status, last_heartbeat, farm_id "
+            "FROM sensor_node WHERE 1=1" + farm_scope, farm_args)
+        node_online = {row["node_id"]: effective_online(row) for row in node_rows}
+        online = sum(1 for is_online in node_online.values() if is_online)
+        last_row = query_one(
+            "SELECT MAX(ts) AS ts FROM reading WHERE 1=1" + farm_scope, farm_args)
+        last_data_at = last_row["ts"] if last_row else None
+
+        # 1 条查询取所有候选指标读数：合并原“逐指标来源判断 + 最新值 + 趋势”共 13×3 次 N+1 查询
+        all_metrics = list(SCREEN_METRICS.keys()) + ["rainfall_hourly"]
+        if farm_id is not None:
+            candidate_farms = [farm_id]
+        else:
+            candidate_farms = sorted({1, preferred_id} - {None})
+        metric_placeholders = ",".join("?" for _ in all_metrics)
+        farm_placeholders = ",".join("?" for _ in candidate_farms)
+        metric_rows = query(
+            f"SELECT s.measure_type AS metric, r.farm_id, r.node_id, r.ts, r.value, r.unit, r.quality "
+            f"FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+            f"WHERE r.ts>=? AND r.farm_id IN ({farm_placeholders}) "
+            f"AND s.measure_type IN ({metric_placeholders}) ORDER BY r.ts",
+            tuple([cutoff] + candidate_farms + all_metrics))
+        grouped: dict[tuple[str, int], list[dict]] = {}
+        for row in metric_rows:
+            grouped.setdefault((row["metric"], row["farm_id"]), []).append({
+                "ts": row["ts"], "value": row["value"], "unit": row["unit"],
+                "quality": row["quality"], "online": node_online.get(row["node_id"], False),
+            })
+        fresh = any(item["quality"] != 2 and item["online"]
+                    for rows in grouped.values() for item in rows)
 
         def metric_source(metric: str, require_online: bool = True) -> int:
             """统一视图：传感器农园有该指标新鲜数据时采用，否则回退 Computer 农园。"""
             if farm_id is not None:
                 return farm_id
             if preferred_id is not None:
-                online_sql = " AND n.status=1" if require_online else ""
-                if query_one(
-                        "SELECT 1 FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                        "JOIN sensor_node n ON n.node_id=r.node_id "
-                        "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? AND r.quality<>2"
-                        + online_sql + " LIMIT 1",
-                        (preferred_id, metric, cutoff)):
+                pref_rows = grouped.get((metric, preferred_id), [])
+                valid = [r for r in pref_rows if r["quality"] != 2]
+                if require_online:
+                    valid = [r for r in valid if r["online"]]
+                if valid:
                     return preferred_id
             return 1
 
-        # 统一判定口径：只有“设备在线 + 读数在新鲜期内”才算实时数据
-        online = query_one(
-            "SELECT COUNT(*) AS c FROM sensor_node WHERE status=1" + farm_scope, farm_args)["c"]
-        fresh_count = query_one(
-            "SELECT COUNT(*) AS c FROM reading r JOIN sensor_node n ON n.node_id=r.node_id "
-            "WHERE r.quality<>2 AND r.ts>=? AND n.status=1" + farm_scope_r,
-            (cutoff, *farm_args_r))["c"]
-        fresh = fresh_count > 0 and online > 0
-        last_row = query_one(
-            "SELECT MAX(ts) AS ts FROM reading WHERE 1=1" + farm_scope, farm_args)
-        last_data_at = last_row["ts"] if last_row else None
         latest = {}
         trends = {}
         for metric, (name, default_unit) in SCREEN_METRICS.items():
-            row = None
-            rows = []
             src = metric_source(metric, require_online=fresh)
-            row = query_one(
-                "SELECT r.value, r.ts, s.unit, n.status AS node_status "
-                "FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "JOIN sensor_node n ON n.node_id=r.node_id "
-                "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? "
-                "ORDER BY CASE WHEN n.status=1 THEN 0 ELSE 1 END, r.ts DESC LIMIT 1",
-                (src, metric, cutoff))
-            if row:
-                rows = query(
-                    "SELECT r.ts, r.value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                    "WHERE r.farm_id=? AND s.measure_type=? AND r.ts>=? "
-                    "AND r.ts >= datetime('now','localtime','-65 minutes') ORDER BY r.ts",
-                    (src, metric, cutoff))
-            stale = bool(row and row["node_status"] != 1)
+            source_rows = grouped.get((metric, src), [])
+            row = None
+            trend_rows = []
+            if source_rows:
+                row = max(source_rows, key=lambda r: (1 if r["online"] else 0, r["ts"]))
+                trend_rows = sorted(
+                    (r for r in source_rows if r["ts"] >= trend_cutoff),
+                    key=lambda r: r["ts"])
+            stale = bool(row and not row["online"])
             latest[metric] = {
                 "name": name,
                 "value": round(row["value"], 2) if row else None,
@@ -1748,9 +1854,10 @@ def register_routes(app: Flask):
                 "stale": stale,
                 "degraded": stale,
             }
-            trends[metric] = [{"ts": r["ts"], "value": round(r["value"], 2)} for r in rows]
+            trends[metric] = [{"ts": r["ts"], "value": round(r["value"], 2)} for r in trend_rows]
         rain_src = metric_source("rainfall_hourly", require_online=fresh) if fresh else None
         rain = []
+        rain_rows = []
         if fresh:
             rain_rows = query(
                 "SELECT substr(r.ts,1,13) AS hour, ROUND(AVG(r.value),2) AS value "
@@ -1759,43 +1866,55 @@ def register_routes(app: Flask):
                 "AND r.ts >= datetime('now','localtime','-24 hours') "
                 "GROUP BY substr(r.ts,1,13) ORDER BY hour", (rain_src,))
             rain = [{"ts": f"{r['hour']}:00:00", "value": r["value"]} for r in rain_rows]
-        today = datetime.now().strftime("%Y-%m-%d")
+        today = now_dt.strftime("%Y-%m-%d")
         avg_temp = None
         avg_humi = None
         rain_total = None
         if fresh:
             t_src = metric_source("air_temperature")
             h_src = metric_source("air_humidity")
-            avg_temp = query_one(
-                "SELECT ROUND(AVG(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE r.farm_id=? AND s.measure_type='air_temperature' "
-                "AND r.ts >= datetime('now','localtime','-60 minutes')", (t_src,))["v"]
-            avg_humi = query_one(
-                "SELECT ROUND(AVG(r.value),1) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE r.farm_id=? AND s.measure_type='air_humidity' "
-                "AND r.ts >= datetime('now','localtime','-60 minutes')", (h_src,))["v"]
-            rain_total = query_one(
-                "SELECT ROUND(COALESCE(SUM(h.v),0),1) AS v FROM ("
-                "SELECT AVG(r.value) AS v FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
-                "WHERE r.farm_id=? AND s.measure_type='rainfall_hourly' "
-                "AND r.ts >= datetime('now','localtime','-24 hours') "
-                "GROUP BY substr(r.ts,1,13)) h", (rain_src,))["v"] or 0
+            src_farms = sorted({t_src, h_src})
+            avg_placeholders = ",".join("?" for _ in src_farms)
+            avg_rows = query(
+                "SELECT s.measure_type AS metric, r.farm_id, ROUND(AVG(r.value),1) AS v "
+                "FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+                "WHERE s.measure_type IN ('air_temperature','air_humidity') "
+                "AND r.ts >= datetime('now','localtime','-60 minutes') "
+                f"AND r.farm_id IN ({avg_placeholders}) GROUP BY s.measure_type, r.farm_id",
+                tuple(src_farms))
+            avg_map = {(r["metric"], r["farm_id"]): r["v"] for r in avg_rows}
+            avg_temp = avg_map.get(("air_temperature", t_src))
+            avg_humi = avg_map.get(("air_humidity", h_src))
+            rain_total = round(sum(float(r["value"] or 0) for r in rain_rows), 1) if rain_rows else 0
         alarms_today = query_one(
             "SELECT COUNT(*) AS c FROM alarm WHERE status=0 AND date(created_at)=?" + farm_scope,
             (today, *farm_args))["c"]
         # 设备卡片排序：在线优先 -> 当前农园（显式 farm_id 或默认 Farm1）优先 -> 最近活跃优先
         current_farm_id = farm_id if farm_id is not None else 1
-        device_row = query_one(
-            "SELECT node_sn AS device_id, node_sn AS name, location, status, last_heartbeat AS last_seen "
-            "FROM sensor_node WHERE 1=1" + farm_scope +
-            " ORDER BY CASE WHEN status=1 THEN 0 ELSE 1 END, "
-            "CASE WHEN farm_id=? THEN 0 ELSE 1 END, "
-            "CASE WHEN last_heartbeat IS NULL THEN 1 ELSE 0 END, "
-            "last_heartbeat DESC, node_id LIMIT 1", (*farm_args, current_farm_id))
         device = None
-        if device_row:
-            device = dict(device_row)
-            device["status"] = "online" if device["status"] == 1 else "offline"
+        if node_rows:
+            def device_sort_key(node):
+                heartbeat = node["last_heartbeat"]
+                try:
+                    heartbeat_ts = parse_dt(heartbeat).timestamp() if heartbeat else 0.0
+                except (TypeError, ValueError):
+                    heartbeat_ts = 0.0
+                return (
+                    0 if node_online.get(node["node_id"]) else 1,
+                    0 if node["farm_id"] == current_farm_id else 1,
+                    1 if not heartbeat else 0,
+                    -heartbeat_ts,
+                    node["node_id"],
+                )
+
+            best = min(node_rows, key=device_sort_key)
+            device = {
+                "device_id": best["node_sn"],
+                "name": best["node_sn"],
+                "location": best["location"],
+                "status": "online" if node_online.get(best["node_id"]) else "offline",
+                "last_seen": best["last_heartbeat"],
+            }
         alert_rows = query(
             "SELECT alarm_id, level, message, created_at, status FROM alarm "
             "WHERE status=0" + farm_scope + " ORDER BY created_at DESC LIMIT 5", farm_args)
@@ -1807,7 +1926,8 @@ def register_routes(app: Flask):
         else:
             cam_rows = query("SELECT * FROM camera WHERE farm_id=? ORDER BY camera_id", (farm_id,))
         cam_total = len(cam_rows)
-        cam_online = sum(1 for c in cam_rows if c["status"] == 1)
+        cam_statuses = camera_status_map(cam_rows)
+        cam_online = sum(1 for c in cam_rows if cam_statuses.get(c["camera_id"]) == 1)
         return jsonify({
             "code": 0,
             "fresh": fresh,
@@ -1844,7 +1964,9 @@ def register_routes(app: Flask):
             rows = screen_camera_rows()
             include_url = bool(session.get("user_id")) and has_permission("video:view")
             live_statuses = async_live_statuses()
-            return ok([camera_payload(c, include_url, live_statuses.get(c["camera_id"])) for c in rows])
+            status_map = camera_status_map(rows, live_statuses)
+            return ok([camera_payload(c, include_url, live_statuses.get(c["camera_id"]),
+                                      status=status_map.get(c["camera_id"], 0)) for c in rows])
         raw_farm_id = request.args.get("farm_id")
         farm_id = request.args.get("farm_id", type=int)
         if raw_farm_id is not None and farm_id is None:
@@ -1857,7 +1979,9 @@ def register_routes(app: Flask):
             rows = query("SELECT * FROM camera WHERE farm_id=? ORDER BY camera_id", (farm_id,))
         include_url = bool(session.get("user_id")) and has_permission("video:view")
         live_statuses = async_live_statuses()
-        return ok([camera_payload(c, include_url, live_statuses.get(c["camera_id"])) for c in rows])
+        status_map = camera_status_map(rows, live_statuses)
+        return ok([camera_payload(c, include_url, live_statuses.get(c["camera_id"]),
+                                  status=status_map.get(c["camera_id"], 0)) for c in rows])
 
     @app.get("/api/cameras/<int:camera_id>")
     def api_camera_detail(camera_id):
@@ -1866,7 +1990,9 @@ def register_routes(app: Flask):
             return fail(40401, "摄像头不存在", 404)
         include_url = bool(session.get("user_id")) and has_permission("video:view")
         statuses = async_live_statuses()
-        return ok(camera_payload(camera, include_url, statuses.get(camera_id)))
+        status_map = camera_status_map([camera], statuses)
+        return ok(camera_payload(camera, include_url, statuses.get(camera_id),
+                                 status=status_map.get(camera_id, 0)))
 
     @app.get("/api/cameras/<int:camera_id>/latest-frame")
     def api_camera_latest_frame(camera_id):
