@@ -384,7 +384,7 @@ curl -sS -m 5 http://127.0.0.1:5001/api/screen/dashboard | python3 -c "import js
 
 **处理**：
 
-1. **确认 `DB_BACKEND=sqlite`**：仓库 `app/app.py` 未设置该变量时默认是 `sqlserver`（会尝试连 SQL Server 并失败/空库）。本套件脚本已强制设置；若手动运行 `app.py`，务必先 `set DB_BACKEND=sqlite`（Windows）或 `export DB_BACKEND=sqlite`（Linux）。
+1. **确认 `DB_BACKEND=sqlite`**：当前 `app/app.py` 默认即为 `sqlite`；若历史环境或外部变量显式设置了其他值，请改为 `DB_BACKEND=sqlite`。本套件脚本也会强制设置，避免误连 SQL Server。
 2. **手动初始化（幂等，可重复执行）**：
    ```bash
    # Linux / macOS

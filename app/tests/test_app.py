@@ -354,6 +354,28 @@ def test_irrigation_success(client):
     assert body["data"]["task_id"] > 0
 
 
+def test_irrigation_stop_allows_null_duration(client):
+    login(client)
+    res = client.post("/api/control/irrigation", json={
+        "farm_id": 1, "gateway_id": 1, "action": "stop", "duration": 0,
+        "nonce": "test-stop-nonce-001"
+    })
+    assert res.status_code == 200
+    task_id = res.get_json()["data"]["task_id"]
+    row = dbx.connect(client.application.config).execute(
+        "SELECT action, duration_sec FROM irrigation_task WHERE task_id=?", (task_id,)).fetchone()
+    assert row["action"] == "stop" and row["duration_sec"] is None
+
+
+def test_irrigation_rejects_invalid_start_duration(client):
+    login(client)
+    res = client.post("/api/control/irrigation", json={
+        "farm_id": 1, "gateway_id": 1, "action": "start", "duration": 0,
+        "nonce": "test-bad-duration-001"
+    })
+    assert res.status_code == 422
+
+
 def test_irrigation_duplicate_nonce(client):
     login(client)
     payload = {"farm_id": 1, "gateway_id": 1, "action": "start", "duration": 60, "nonce": "same-nonce"}
