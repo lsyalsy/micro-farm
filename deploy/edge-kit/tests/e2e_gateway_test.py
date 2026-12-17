@@ -34,6 +34,7 @@ MOCK_CLOUD_PY = KIT_DIR / "tests" / "mock_cloud.py"
 
 DEFAULT_SIM_CANDIDATES = [
     os.environ.get("SIMULATOR_PATH", ""),
+    str(KIT_DIR.parents[1] / "simulator" / "computer_simulator.py"),
     str(KIT_DIR.parent / "micro-farm-fvix8ued" / "simulator" / "computer_simulator.py"),
     "/workspace/micro-farm-fvix8ued/simulator/computer_simulator.py",
 ]
@@ -368,8 +369,15 @@ def main() -> int:
             status, data = post_device("/api/telemetry/batch",
                                        telemetry_payload("N-03", sq, 66.0, f"2026-12-17 20:30:0{sq % 10}"))
             assert status == 200 and data and data["code"] == 0
-        time.sleep(1.0)
-        h = health()
+        def offline_failure():
+            current = health()
+            if (current["online"] is False and current["queue"]["pending"] == 2
+                    and current["queue"]["head_attempts"] >= 1):
+                return current
+            return None
+
+        # 云端 HTTP 超时为 2 秒；Windows 进程停止后不能只等待固定 1 秒。
+        h = wait_until(offline_failure, timeout=8, interval=0.1) or health()
         check(h["online"] is False and h["queue"]["pending"] == 2,
               "云端进程停止时本地缓存 2 条", detail=json.dumps(h["queue"]))
         check("network error" in (h["last_error"] or ""), "last_error 记录网络错误", detail=str(h["last_error"]))
@@ -378,7 +386,14 @@ def main() -> int:
         # 停掉网关（模拟 VM 断电/重启），队列应保留在 SQLite
         stop_proc(gateway_proc)
         gateway_proc = start_gateway()
-        h2 = health()
+
+        def persisted_offline():
+            current = health()
+            if current["queue"]["pending"] == 2 and current["online"] is False:
+                return current
+            return None
+
+        h2 = wait_until(persisted_offline, timeout=8, interval=0.1) or health()
         check(h2["queue"]["pending"] == 2 and h2["online"] is False,
               "网关重启后未送达队列仍在（pending=2）", detail=json.dumps(h2["queue"]))
         check(h2["retry"]["connect_failures"] >= h["retry"]["connect_failures"],

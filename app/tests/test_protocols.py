@@ -133,6 +133,7 @@ def test_link_configurable_and_protocol_defaults():
 
 
 # ---------------------------------------------------------------- 载波与帧
+@pytest.mark.skipif(sys.platform == "win32", reason="PTY 伪串口仅支持 Unix")
 def test_carriers_udp_tcp_pty_roundtrip():
     for carrier_cls in (UdpCarrier, TcpCarrier, PtyCarrier):
         carrier = carrier_cls()
@@ -351,6 +352,7 @@ def test_rs485_frame_header_length_crc_and_parser():
     assert parser2.crc_errors == 1 and parser2.frames_ok == 0
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="RS485 PTY 适配器仅支持 Unix")
 def test_rs485_pty_adapter_and_crc_error():
     st, tr = make_engine({
         "type": "rs485", "addr": 11, "baud": 9600,
@@ -485,6 +487,7 @@ class FlaskTransport(TransportAdapter):
         return TransportResult(True, resp.status_code, body)
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="混合协议 E2E 的 RS485 PTY 仅支持 Unix")
 def test_mixed_protocol_demo_scenario_e2e_backend(tmp_path):
     from app import create_app
 

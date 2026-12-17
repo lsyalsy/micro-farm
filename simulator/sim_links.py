@@ -15,15 +15,20 @@ import binascii
 import copy
 import json
 import os
-import pty
 import random
 import select
 import socket
 import struct
 import threading
-import tty
 from collections import defaultdict
 from dataclasses import dataclass, field
+
+try:  # PTY/termios 仅 Unix 可用；Windows 仍可测试 UDP/TCP/LoRa 等链路。
+    import pty
+    import tty
+except ImportError:  # pragma: no cover - Windows 分支
+    pty = None
+    tty = None
 
 LORA_MAX_PACKET_BYTES = 51
 LORA_HEADER_FMT = "!BBBBBBI"  # magic, version, node_idx, frag_idx, frag_total, attempt, msg_id
@@ -336,6 +341,8 @@ class PtyCarrier(BaseCarrier):
     name = "pty"
 
     def __init__(self):
+        if pty is None:
+            raise OSError("PTY/RS485 载波仅支持 Linux/macOS；Windows 请使用 UDP/TCP 链路")
         self.master_fd, self.slave_fd = pty.openpty()
         try:
             tty.setraw(self.master_fd)

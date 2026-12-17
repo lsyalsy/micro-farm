@@ -155,7 +155,7 @@ def create_app(config: dict | None = None) -> Flask:
         DB_TRUSTED_CONNECTION=os.environ.get("DB_TRUSTED_CONNECTION", "yes"),
         DB_USER=os.environ.get("DB_USER", ""),
         DB_PASSWORD=os.environ.get("DB_PASSWORD", ""),
-        DB_BACKEND=os.environ.get("DB_BACKEND", "sqlserver"),
+        DB_BACKEND=os.environ.get("DB_BACKEND", "sqlite"),
         DB_PATH=os.environ.get("DB_PATH", str(BASE_DIR / "microfarm.db")),
         UPLOAD_DIR=str(UPLOAD_DIR),
         JSON_AS_ASCII=False,
@@ -468,7 +468,7 @@ def init_db(config: dict, camera_url: str | None = None) -> None:
     con = dbx.connect(config)
     try:
         ensure_camera_upload_columns(
-            con, str(config.get("DB_BACKEND", dbx.BACKEND_SQLSERVER)).lower())
+            con, str(config.get("DB_BACKEND", dbx.BACKEND_SQLITE)).lower())
         # 用户
         if con.execute("SELECT COUNT(*) FROM sys_user").fetchone()[0] == 0:
             users = [
@@ -2541,10 +2541,14 @@ def register_routes(app: Flask):
             return fail(50301, "网关离线，无法下发指令", 503)
         if query_one("SELECT 1 FROM irrigation_task WHERE nonce=?", (nonce,)):
             return fail(40901, "重复指令（nonce 已使用）", 409)
+        raw_duration = body.get("duration", 300)
+        duration = int(raw_duration) if action == "start" and raw_duration is not None else None
+        if action == "start" and (duration is None or not 1 <= duration <= 3600):
+            return fail(42201, "start 时长必须在 1~3600 秒之间", 422)
         task_id = execute(
             "INSERT INTO irrigation_task (farm_id, gateway_id, action, duration_sec, operator_id, status, nonce, started_at) "
             "VALUES (?,?,?,?,?,?,?,?)",
-            (gateway["farm_id"], gateway["gateway_id"], action, int(body.get("duration", 300)),
+            (gateway["farm_id"], gateway["gateway_id"], action, duration,
              session["user_id"], 0, nonce, None))
         audit("IRRIGATION_CONTROL", "gateway", str(gateway["gateway_id"]), detail=f"{action} {nonce}")
         return ok({"task_id": task_id, "status": "待设备执行"})

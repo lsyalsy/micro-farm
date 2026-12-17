@@ -2,8 +2,8 @@
 """微农云智 · 数据访问层（支持 SQL Server / SQLite 双后端）
 
 用配置项 DB_BACKEND 切换后端：
-- sqlserver（默认）：pyodbc + ODBC Driver 17 for SQL Server，对应 schema_sqlserver.sql
-- sqlite：标准库 sqlite3，数据库文件由 DB_PATH 指定，对应 schema.sql
+- sqlite（默认）：标准库 sqlite3，数据库文件由 DB_PATH 指定，对应 schema.sql
+- sqlserver：仅保留给历史迁移/显式配置，pyodbc + ODBC Driver 17，对应 schema_sqlserver.sql
 
 对上层做一层轻量封装：
 - Row 支持 row["列名"]、row[0]、dict(row) 三种访问方式
@@ -210,7 +210,7 @@ class Connection:
 
 
 def _backend(config: dict) -> str:
-    backend = str(config.get("DB_BACKEND", BACKEND_SQLSERVER)).strip().lower()
+    backend = str(config.get("DB_BACKEND", BACKEND_SQLITE)).strip().lower()
     if backend not in (BACKEND_SQLSERVER, BACKEND_SQLITE):
         raise ValueError("DB_BACKEND 只能是 sqlserver 或 sqlite")
     return backend

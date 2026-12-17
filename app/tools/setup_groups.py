@@ -27,7 +27,7 @@ import db as dbx  # noqa: E402
 
 def load_config() -> dict:
     return {
-        "DB_BACKEND": os.environ.get("DB_BACKEND", dbx.BACKEND_SQLSERVER),
+        "DB_BACKEND": os.environ.get("DB_BACKEND", dbx.BACKEND_SQLITE),
         "DB_PATH": os.environ.get("DB_PATH", str(BASE_DIR / "microfarm.db")),
         "DB_SERVER": os.environ.get("DB_SERVER", "localhost"),
         "DB_NAME": os.environ.get("DB_NAME", "MicroFarm"),
