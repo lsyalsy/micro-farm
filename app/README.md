@@ -126,11 +126,9 @@ app/
 │   ├── camera-offline.jpg
 │   └── video1.svg ~ video4.svg
 ├── tests/
-│   └── test_app.py      # 40 个 pytest 用例（支持临时 SQLite / SQL Server 测试库）
+│   ├── test_app.py      # 后端接口与功能 pytest 用例（临时 SQLite / SQL Server 测试库）
+│   └── test_simulator.py # 模拟器配置/物理模型/故障注入/场景/双角色/传输测试
 ├── tools/
-│   ├── computer_simulator.py   # 电脑端模拟节点 + 本地控制面板
-│   ├── camera_service.py       # 统一摄像头服务（本地视频 / ESP32 中转）
-│   ├── simulator_panel.html    # 本地控制面板页面
 │   ├── setup_groups.py         # 双微农园分组初始化脚本
 │   └── frp/                    # frps 模板与 systemd 单元模板
 ├── deploy/
@@ -140,7 +138,7 @@ app/
 └── README.md
 ```
 
-仓库根目录 `hardware/` 存放 ESP32-S3 传感器节点与摄像头节点固件，`simulator/` 存放可直接双击运行的电脑端本地模拟软件，详见对应目录的 README。
+仓库根目录 `hardware/` 存放 ESP32-S3 传感器节点与摄像头节点固件；模拟器唯一实现在 `simulator/`（配置 `config.yaml`、场景 `scenarios/*.yaml`、控制面板与统一摄像头服务），详见对应目录的 README。原先 `app/tools/` 下的模拟器重复文件已删除。
 
 ## 5. 运行测试
 
@@ -150,7 +148,7 @@ $env:TEST_DB_BACKEND="sqlite"
 & "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pytest -q
 ```
 
-SQLite 用例在临时目录创建独立数据库；SQL Server 用例重建 `MicroFarmTest`，均不会影响正式数据。当前共 40 条用例，覆盖登录锁定、会话、RBAC、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入等场景。
+SQLite 用例在临时目录创建独立数据库；SQL Server 用例重建 `MicroFarmTest`，均不会影响正式数据。当前共 62 条用例（后端 47 条 + 模拟器 15 条），覆盖登录锁定、会话、RBAC、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器和控制面 API 等场景。
 
 ## 6. 主要接口
 

@@ -7,10 +7,10 @@
     GET /health   健康检查
 
 1) 真实 ESP32 摄像头中转（SMU微农园）：
-    python tools/camera_service.py --source esp32 --host 192.168.43.10 --listen 8100
+    python simulator/camera_service.py --source esp32 --host 192.168.43.10 --listen 8100
 2) 本地视频源（Computer微农园）：
     把视频解码成按时间轴排列的 JPEG 数据包（VideoPackets），再按视频时间轴实时输出：
-    python tools/camera_service.py --source video --video "D:\\videos\\farm.mp4" --listen 8200
+    python simulator/camera_service.py --source video --video "D:\\videos\\farm.mp4" --listen 8200
     （本地模拟器 computer_simulator.py 会复用这里的 VideoManager / make_video_handler，
       在控制面板里拖拽上传视频后自动解码并按时间轴供平台拉流。）
 """

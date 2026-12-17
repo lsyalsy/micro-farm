@@ -67,8 +67,8 @@ micro-farm/
 │   ├── requirements.txt
 │   ├── templates/            # login.html / dashboard.html / screen.html
 │   ├── static/               # 样式、脚本、favicon、离线封面与视频占位图
-│   ├── tests/                # pytest 用例（35 条）
-│   ├── tools/                # 模拟器、统一摄像头服务、分组初始化、frp 服务端模板
+│   ├── tests/                # pytest 用例（62 条，含模拟器新增逻辑）
+│   ├── tools/                # 分组初始化、frp 服务端模板（模拟器统一在 simulator/）
 │   └── deploy/               # systemd 与 nginx 部署配置模板
 ├── hardware/                 # ESP32-S3 MicroPython 固件
 │   ├── sensor/main.py        # 普中大板单板综合节点：DHT22（GPIO4，含土壤替代展示）、光敏（GPIO5）、继电器（GPIO45）、RGB（GPIO16）、OV2640 定时直传
@@ -78,9 +78,12 @@ micro-farm/
 │   ├── 1-启动模拟器与本地视频.bat
 │   ├── 2-启动frp隧道.bat
 │   ├── 3-启动真实摄像头中转.bat
-│   ├── computer_simulator.py # 模拟节点 + 本地控制面板 + 本地视频/分区视频服务
+│   ├── computer_simulator.py # 配置驱动模拟器入口 + 本地控制面板 + 本地视频/分区视频服务
+│   ├── config.yaml           # 农场/网关/节点/传感器拓扑、采样周期、量程、噪声、本地规则
+│   ├── sim_*.py              # 虚拟时钟、物理模型、故障注入、场景回放、传输适配器、引擎
+│   ├── scenarios/            # 场景脚本（按时间轴编排，可一键回放）
 │   ├── camera_service.py     # 统一摄像头协议（本地视频 / ESP32 中转共用）
-│   ├── simulator_panel.html  # 本地控制面板页面
+│   ├── simulator_panel.html  # 本地控制面板页面（含故障注入/场景/队列缓存控制面）
 │   ├── README.md             # 模拟器使用说明（功能、快捷键、frp 与排错）
 │   └── frp/                  # frpc 配置模板（frpc.exe 与真实配置不入库）
 └── docs/                     # 答辩 PPT、测试报告、总结报告等文档
@@ -147,7 +150,7 @@ $env:TEST_DB_BACKEND="sqlite"
 & "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pytest -q
 ```
 
-当前 35 条用例，覆盖登录锁定、会话、RBAC、园区、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD 与地址规范化、用户删除规则、病虫害识别与审计等场景。
+当前 62 条用例，覆盖登录锁定、会话、RBAC、园区、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD 与地址规范化、用户删除规则、病虫害识别与审计，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器和控制面 API 等场景。
 
 ## 硬件与本地模拟
 
