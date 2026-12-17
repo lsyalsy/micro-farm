@@ -1,0 +1,242 @@
+# 微农云智 · 配置驱动模拟器
+# 新增农场/网关/节点/传感器只需修改本文件，无需改动 Python 代码。
+version: 1
+
+# 运行角色：gateway（聚合多节点、本地缓存、断网补传、本地规则）或 device（单节点直连后端）
+# 也可用命令行 --role device --node N-02 覆盖。
+role: gateway
+
+farm:
+  id: 1
+  name: 微农园1号
+
+gateway:
+  id: GW-001
+  command_node: N-01          # 轮询平台灌溉指令并执行继电器的节点
+  irrigation_node: N-01       # 继电器吸合时土壤湿度上升的目标节点
+  local_rules:
+    # 网关本地规则：断网时也能独立判断并开阀
+    - id: soil_moisture_low_irrigate
+      node_sn: N-01
+      sensor_code: S-02
+      operator: "<"
+      threshold: 35
+      duration_sec: 0         # 连续低于阈值该时长后触发（0=立即）
+      action: start
+      irrigation_duration_sec: 30
+      cooldown_sec: 120
+  cache:
+    max_messages: 500
+
+device:
+  node_sn: N-01               # device 模式默认模拟的节点
+
+clock:
+  seed: 20261217              # 固定随机种子，保证可复现
+  speed: 1.0                  # 虚拟时钟倍速（1=真实时间，60=60 倍速）
+  start_time: null            # 例如 "2026-12-17 08:00:00"；null 使用当前时间
+
+sampling:
+  telemetry_interval: 10      # 遥测采样上报周期（虚拟秒）
+  heartbeat_interval: 30      # 心跳周期（虚拟秒）
+  command_interval: 5         # 指令轮询周期（虚拟秒）
+
+transport:
+  type: http                  # http 或 mqtt（适配器接口见 sim_transport.py）
+  timeout: 8
+  mqtt:
+    host: 127.0.0.1
+    port: 1883
+    topic_prefix: microfarm
+
+scenarios:
+  dir: scenarios
+
+nodes:
+  - sn: N-01
+    name: 土壤监测节点 N-01
+    battery: 96
+    rssi: -52
+    interval: null
+    sensors:
+      - code: S-01
+        name: 土壤温度
+        metric: soil_temperature
+        unit: "℃"
+        range: [5, 40]
+        physics:
+          model: diurnal
+          mean: 22.0
+          amplitude: 2.8
+          peak_hour: 15
+          noise_std: 0.12
+      - code: S-02
+        name: 土壤湿度
+        metric: soil_moisture
+        unit: "%"
+        range: [0, 100]
+        physics:
+          model: soil_moisture
+          initial: 58.0
+          evaporation_per_hour: 12.0   # 蒸发下降速率（% / 小时）
+          irrigation_per_sec: 0.35     # 灌溉上升速率（% / 秒）
+          noise_std: 0.15
+          clamp: true
+      - code: S-03
+        name: 土壤 pH
+        metric: soil_ph
+        unit: pH
+        range: [3, 10]
+        physics:
+          model: sine
+          base: 6.6
+          amplitude: 0.28
+          period: 28800
+          phase: 20
+          noise_std: 0.02
+      - code: S-09
+        name: 土壤 EC
+        metric: soil_ec
+        unit: mg/kg
+        range: [0, 200]
+        physics:
+          model: sine
+          base: 108.0
+          amplitude: 12.0
+          period: 25200
+          phase: 15
+          noise_std: 0.5
+      - code: S-10
+        name: 土壤氮
+        metric: soil_n
+        unit: mg/kg
+        range: [0, 60]
+        physics:
+          model: sine
+          base: 26.0
+          amplitude: 3.0
+          period: 25200
+          phase: 40
+          noise_std: 0.2
+      - code: S-11
+        name: 土壤磷
+        metric: soil_p
+        unit: mg/kg
+        range: [0, 220]
+        physics:
+          model: sine
+          base: 146.0
+          amplitude: 12.0
+          period: 25200
+          phase: 60
+          noise_std: 0.4
+      - code: S-12
+        name: 土壤钾
+        metric: soil_k
+        unit: mg/kg
+        range: [0, 6]
+        physics:
+          model: sine
+          base: 1.9
+          amplitude: 0.3
+          period: 25200
+          phase: 80
+          noise_std: 0.03
+
+  - sn: N-02
+    name: 气象监测节点 N-02
+    battery: 92
+    rssi: -48
+    interval: null
+    sensors:
+      - code: S-04
+        name: 空气温度
+        metric: air_temperature
+        unit: "℃"
+        range: [-10, 50]
+        physics:
+          model: diurnal
+          mean: 23.5
+          amplitude: 4.5
+          peak_hour: 14
+          noise_std: 0.15
+      - code: S-05
+        name: 空气湿度
+        metric: air_humidity
+        unit: "%"
+        range: [0, 100]
+        physics:
+          model: sine
+          base: 62.0
+          amplitude: 9.0
+          period: 18000
+          phase: 70
+          noise_std: 0.3
+      - code: S-07
+        name: 风速
+        metric: wind_speed
+        unit: m/s
+        range: [0, 20]
+        physics:
+          model: sine
+          base: 4.4
+          amplitude: 1.2
+          period: 7200
+          phase: 50
+          noise_std: 0.2
+      - code: S-08
+        name: 风向
+        metric: wind_direction
+        unit: "°"
+        range: [0, 360]
+        physics:
+          model: sine
+          base: 150.0
+          amplitude: 50.0
+          period: 10800
+          phase: 30
+          noise_std: 3.0
+      - code: S-13
+        name: 降雨量
+        metric: rainfall
+        unit: mm
+        range: [0, 80]
+        physics:
+          model: sine
+          base: 16.0
+          amplitude: 9.0
+          period: 10800
+          phase: 45
+          noise_std: 0.5
+      - code: S-14
+        name: 小时降雨
+        metric: rainfall_hourly
+        unit: mm
+        range: [0, 80]
+        physics:
+          model: sine
+          base: 12.0
+          amplitude: 8.0
+          period: 14400
+          phase: 80
+          noise_std: 0.4
+
+  - sn: N-03
+    name: 光照监测节点 N-03
+    battery: 88
+    rssi: -60
+    interval: null
+    sensors:
+      - code: S-06
+        name: 光照强度
+        metric: light
+        unit: lux
+        range: [0, 100000]
+        physics:
+          model: light
+          max: 52000
+          min: 0
+          sunrise: 6
+          sunset: 18
+          noise_std: 120
+          clamp: true

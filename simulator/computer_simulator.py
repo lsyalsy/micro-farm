@@ -1,19 +1,20 @@
 # -*- coding: utf-8 -*-
-"""Computer微农园 · 电脑端模拟节点 + 本地控制面板
+"""Computer微农园 · 配置驱动模拟器入口（设备/网关双角色 + 控制面板 + 本地视频）
 
-特点：
-- 与 ESP32 固件完全相同的 HTTP 协议：主动心跳、批量遥测、轮询灌溉指令并回执
-- 内置本地操作页面（默认 http://127.0.0.1:8300），可实时：
-  * 展示全部传感器（当前已上报值 + 实时预览）、执行器（灌溉继电器）与摄像头（平台真实状态）
-  * 点击任意传感器数值，改为固定值或自定义函数表达式（变量 t = 开始后的秒数）
-  * 导入/粘贴一份默认变化函数脚本（def value(t, code)），对未单独设置的传感器兜底
-  * 执行器可切换 自动（跟随平台灌溉指令）/ 手动开 / 手动关
-  * 一键立即上报、全部恢复自动模型
-- 启动时可用 --backfill 回填最近 N 分钟历史
+新增能力：
+- YAML 配置驱动拓扑/量程/噪声/初始值/采样周期（默认 config.yaml）
+- 物理模型：土壤湿度灌溉上升/蒸发下降、温度日周期、光照与时间联动
+- 故障注入：节点离线、上报延迟、丢包、重复报文、数值飘点、时钟漂移、网关断网
+- 场景脚本：按虚拟时间轴回放（scenarios/*.yaml）
+- 可复现：固定随机种子 + 虚拟时钟倍速
+- 双角色：device 单节点直连；gateway 聚合多节点 + 本地缓存补传 + 本地规则
+- 传输适配器接口：HTTP / MQTT（sim_transport.py）
 
-用法（电脑上运行，建议用项目 Python 环境）：
-    python tools/computer_simulator.py --url http://127.0.0.1:5001
-    python tools/computer_simulator.py --url http://127.0.0.1:5099 --once
+用法：
+    python simulator/computer_simulator.py --url http://127.0.0.1:5001
+    python simulator/computer_simulator.py --url http://127.0.0.1:5001 --once
+    python simulator/computer_simulator.py --role device --node N-02 --speed 10
+    python simulator/computer_simulator.py --scenario moisture_drop_gateway_recovery
 """
 from __future__ import annotations
 
@@ -29,18 +30,25 @@ import threading
 import time
 import urllib.error
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
 import camera_service
+from sim_clock import VirtualClock, TZ
+from sim_config import load_config, iter_sensors
+from sim_engine import SimState, ts_str
+from sim_physics import PhysicsModel
+from sim_scenarios import list_scenarios
 
 BASE_DIR = Path(__file__).resolve().parent
 ZONE_PORTS = {"a": 8201, "b": 8202, "c": 8203}
 ZONE_LOCK = threading.Lock()
 ZONE_NAMES = {"a": "A区种植区", "b": "B区种植区", "c": "温室育苗区"}
 ZONE_FILE = os.path.join(str(BASE_DIR), "zone_videos.json")
+PANEL_HTML = BASE_DIR / "simulator_panel.html"
+HTTP_TIMEOUT = 8.0
 
 
 def load_zone_map() -> dict:
@@ -86,12 +94,7 @@ def pid_on_port(port: int):
 
 
 def kill_zone_processes(port: int) -> int:
-    """杀掉所有监听该端口的 camera_service 进程。
-
-    Windows 的 SO_REUSEADDR 允许多个进程同时绑定同一端口，
-    只杀 Get-NetTCPConnection 返回的那一个 PID 会留下孤儿进程，
-    导致"指派不生效"。这里按命令行匹配把所有旧实例都清掉。
-    """
+    """杀掉所有监听该端口的 camera_service 进程。"""
     try:
         pids = set()
         if os.name != "nt":
@@ -128,7 +131,7 @@ def start_zone_service(port: int, video_path: str):
     kw = {"cwd": str(BASE_DIR), "stdout": open(os.path.join(str(BASE_DIR), f"_cam_{port}.log"),
                                                "a", encoding="utf-8"), "stderr": subprocess.STDOUT}
     if os.name == "nt":
-        kw["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+        kw["creationflags"] = 0x08000000
     return subprocess.Popen(args, **kw)
 
 
@@ -146,7 +149,6 @@ def wait_port_health(port: int, timeout: float = 12.0) -> bool:
 
 
 def restore_zone_services(videos_dir: str) -> None:
-    """启动时按 zone_videos.json 自动恢复 A/B/温室 分区视频服务，避免重启后分区摄像头离线。"""
     zones = load_zone_map()
     for zone, port in ZONE_PORTS.items():
         name = zones.get(zone)
@@ -166,74 +168,28 @@ def restore_zone_services(videos_dir: str) -> None:
                 print(f"[警告] {ZONE_NAMES[zone]} 分区视频 {name} 启动超时")
         except Exception as exc:
             print(f"[警告] {ZONE_NAMES[zone]} 分区视频启动失败：{exc}")
-PANEL_HTML = BASE_DIR / "simulator_panel.html"
 
-# ------------------------------------------------ 节点与传感器映射（对应 Farm 1 初始化数据）
-FARM_ID = 1
-NODE_SENSORS = {
-    "N-01": ["S-01", "S-02", "S-03", "S-09", "S-10", "S-11", "S-12"],
-    "N-02": ["S-04", "S-05", "S-07", "S-08", "S-13", "S-14"],
-    "N-03": ["S-06"],
-}
-NODE_NAMES = {"N-01": "土壤监测节点 N-01", "N-02": "气象监测节点 N-02", "N-03": "光照监测节点 N-03"}
-COMMAND_NODE = "N-01"
 
-# 传感器静态信息：名称、单位、量程（与数据库一致）
+# ------------------------------------------------ 旧版常量（从默认 YAML 配置派生，保持兼容）
+_DEFAULT_CFG = load_config()
 SENSOR_INFO = {
-    "S-01": ("土壤温度", "℃", 5.0, 40.0),
-    "S-02": ("土壤湿度", "%", 0.0, 100.0),
-    "S-03": ("土壤 pH", "pH", 3.0, 10.0),
-    "S-04": ("空气温度", "℃", -10.0, 50.0),
-    "S-05": ("空气湿度", "%", 0.0, 100.0),
-    "S-06": ("光照强度", "lux", 0.0, 100000.0),
-    "S-07": ("风速", "m/s", 0.0, 20.0),
-    "S-08": ("风向", "°", 0.0, 360.0),
-    "S-09": ("土壤 EC", "mg/kg", 0.0, 200.0),
-    "S-10": ("土壤氮", "mg/kg", 0.0, 60.0),
-    "S-11": ("土壤磷", "mg/kg", 0.0, 220.0),
-    "S-12": ("土壤钾", "mg/kg", 0.0, 6.0),
-    "S-13": ("降雨量", "mm", 0.0, 80.0),
-    "S-14": ("小时降雨", "mm", 0.0, 80.0),
+    s["code"]: (s["name"], s["unit"], s["range"][0], s["range"][1])
+    for _, s in iter_sensors(_DEFAULT_CFG)
 }
-# 自动模型的数值曲线参数：基准值、摆幅、周期(秒)
-PROFILES = {
-    "S-01": (22.0, 2.2, 6 * 3600),
-    "S-02": (56.0, 9.0, 5 * 3600),
-    "S-03": (6.6, 0.35, 8 * 3600),
-    "S-04": (23.5, 3.0, 6 * 3600),
-    "S-05": (62.0, 10.0, 5 * 3600),
-    "S-06": (33000.0, 9000.0, 4 * 3600),
-    "S-07": (4.4, 1.3, 2 * 3600),
-    "S-08": (150.0, 55.0, 3 * 3600),
-    "S-09": (108.0, 14.0, 7 * 3600),
-    "S-10": (26.0, 3.2, 7 * 3600),
-    "S-11": (146.0, 14.0, 7 * 3600),
-    "S-12": (1.9, 0.35, 7 * 3600),
-    "S-13": (18.0, 9.0, 3 * 3600),
-    "S-14": (12.0, 8.0, 4 * 3600),
-}
-NODE_META = {
-    "N-01": {"battery": 96, "rssi": -52},
-    "N-02": {"battery": 92, "rssi": -48},
-    "N-03": {"battery": 88, "rssi": -60},
-}
-TZ = timezone(timedelta(hours=8))
-HTTP_TIMEOUT = 8.0
+NODE_SENSORS = {n["sn"]: [s["code"] for s in n.get("sensors", [])] for n in _DEFAULT_CFG["nodes"]}
+NODE_NAMES = {n["sn"]: n["name"] for n in _DEFAULT_CFG["nodes"]}
+COMMAND_NODE = _DEFAULT_CFG["gateway"].get("command_node") or "N-01"
+FARM_ID = _DEFAULT_CFG["farm_id"]
+NODE_META = {n["sn"]: {"battery": n.get("battery", 90), "rssi": n.get("rssi", -55)}
+             for n in _DEFAULT_CFG["nodes"]}
+PROFILES = {}
+for _, _sensor in iter_sensors(_DEFAULT_CFG):
+    _p = _sensor.get("physics") or {}
+    _base = _p.get("base", _p.get("mean", _p.get("initial", _p.get("max", 0))))
+    _amp = _p.get("amplitude", _p.get("amplitude_max", 0))
+    PROFILES[_sensor["code"]] = (_base, _amp, _p.get("period", 6 * 3600))
 
-# 函数表达式可用的数学函数（供 eval 使用）
-EXPR_GLOBALS = {
-    "sin": math.sin, "cos": math.cos, "tan": math.tan,
-    "asin": math.asin, "acos": math.acos, "atan": math.atan,
-    "sqrt": math.sqrt, "exp": math.exp, "log": math.log,
-    "floor": math.floor, "ceil": math.ceil, "abs": abs,
-    "min": min, "max": max, "round": round, "pow": pow,
-    "pi": math.pi, "e": math.e, "random": random.random,
-    "uniform": random.uniform,
-}
-
-
-def ts_str(dt: datetime) -> str:
-    return dt.strftime("%Y-%m-%d %H:%M:%S")
+_DEFAULT_PHYSICS = PhysicsModel(_DEFAULT_CFG, random.Random(20261217))
 
 
 def now_dt() -> datetime:
@@ -241,306 +197,40 @@ def now_dt() -> datetime:
 
 
 def auto_value(code: str, moment: datetime) -> float:
-    base, amp, period = PROFILES[code]
-    _, _, lo, hi = SENSOR_INFO[code]
-    t = moment.replace(tzinfo=TZ).timestamp()
-    phase = (sum(ord(ch) for ch in code) % 360) * math.pi / 180.0
-    wave = (math.sin(2 * math.pi * t / period + phase)
-            + 0.35 * math.sin(4 * math.pi * t / period + phase * 1.7))
-    jitter = random.uniform(-amp * 0.05, amp * 0.05)
-    value = base + amp * 0.62 * wave + jitter
-    margin = (hi - lo) * 0.03
-    value = max(lo + margin, min(hi - margin, value))
-    return round(value, 2)
+    """兼容旧接口：按默认配置物理模型返回指定时刻数值（无噪声）。"""
+    for _, sensor in iter_sensors(_DEFAULT_CFG):
+        if sensor["code"] == code:
+            epoch = moment.replace(tzinfo=TZ).timestamp() if moment.tzinfo is None else moment.timestamp()
+            return _DEFAULT_PHYSICS.preview(sensor, moment.replace(tzinfo=None), epoch)
+    return 0.0
 
 
-# ---------------------------------------------------------------- 模拟状态
-
-
-class SimState:
-    """全局模拟状态：保存手动覆盖、函数脚本、最近上报结果，供 HTTP 循环与本地面板共享。"""
-
-    def __init__(self, url: str, interval: int, heartbeat: int, command_interval: int):
-        self.lock = threading.RLock()
-        self.url = url
-        self.interval = interval
-        self.heartbeat_interval = heartbeat
-        self.command_interval = command_interval
-        self.started_at = time.time()
-        self.overrides: dict[str, dict] = {}   # code -> {"mode": "fixed"|"formula", ...}
-        self.script_source = ""
-        self.script_func = None
-        self.script_error = ""
-        self.last_report_ts = ""
-        self.last_report_ok: bool | None = None
-        self.last_error = ""
-        self.seq = 0
-        self.report_event = threading.Event()
-        self.force_heartbeat = threading.Event()
-        # 每个传感器最近一次成功上报到服务器的数值（面板主数字）
-        self.last_uploaded: dict[str, float] = {}
-        # 执行器：auto=跟随平台灌溉指令，on/off=手动强制
-        self.actuator_mode = "auto"
-        self.active_task: dict | None = None
-        # 摄像头：平台 /api/cameras 返回的真实状态
-        self.cameras: list[dict] = []
-        self.cameras_error = ""
-        self.cameras_fetched_at = 0.0
-
-    def elapsed(self) -> float:
-        return max(0.0, time.time() - self.started_at)
-
-    def record_upload(self, values: dict[str, float]) -> None:
-        with self.lock:
-            self.last_uploaded.update(values)
-
-    def set_actuator(self, mode: str) -> tuple[bool, str]:
-        if mode not in ("auto", "on", "off"):
-            return False, "未知执行器模式"
-        with self.lock:
-            self.actuator_mode = mode
-        return True, {"auto": "执行器已恢复自动（跟随平台灌溉指令）",
-                      "on": "执行器已手动吸合（开）",
-                      "off": "执行器已手动断开（关）"}[mode]
-
-    def relay_on(self) -> bool:
-        """当前继电器状态：手动模式优先，自动模式跟随平台灌溉任务。"""
-        with self.lock:
-            mode = self.actuator_mode
-            task = self.active_task
-        if mode == "on":
-            return True
-        if mode == "off":
-            return False
-        return bool(task and time.time() < task["until"])
-
-    # ---------- 数值计算 ----------
-    def compute(self, code: str, moment: datetime) -> tuple[float, str, str]:
-        """返回 (数值, 来源: auto/fixed/formula/script, 错误信息)。"""
-        with self.lock:
-            override = dict(self.overrides[code]) if code in self.overrides else None
-            script_func = self.script_func
-            script_error = self.script_error
-        error = ""
-        value = None
-        source = "auto"
-        if override:
-            if override["mode"] == "fixed":
-                value, source = override["value"], "fixed"
-            elif override["mode"] == "formula":
-                try:
-                    compiled = override.get("_compiled")
-                    if compiled is None:
-                        compiled = compile(override["expr"], "<公式>", "eval")
-                        with self.lock:
-                            if code in self.overrides:
-                                self.overrides[code]["_compiled"] = compiled
-                    env = dict(EXPR_GLOBALS)
-                    env["t"] = self.elapsed()
-                    result = eval(compiled, {"__builtins__": {}}, env)  # noqa: S307 本地工具，表达式由用户输入
-                    value = float(result)
-                    source = "formula"
-                except Exception as exc:
-                    error = f"公式计算失败：{exc}"
-                    value = None
-        if value is None and script_func is not None:
-            try:
-                result = script_func(self.elapsed(), code)
-                if result is not None:
-                    value = float(result)
-                    source = "script"
-                elif script_error:
-                    error = error or script_error
-            except Exception as exc:
-                error = f"函数脚本执行失败：{exc}"
-        if value is None:
-            value = auto_value(code, moment)
-            source = "auto"
-        return round(float(value), 2), source, error
-
-    # ---------- 面板配置操作 ----------
-    def set_sensor(self, code: str, mode: str, value=None, expr: str = "") -> tuple[bool, str]:
-        if code not in SENSOR_INFO:
-            return False, "未知传感器编号"
-        if mode == "auto":
-            with self.lock:
-                self.overrides.pop(code, None)
-            return True, "已恢复自动模型"
-        if mode == "fixed":
-            try:
-                number = float(value)
-            except (TypeError, ValueError):
-                return False, "固定值必须是数字"
-            if not math.isfinite(number):
-                return False, "固定值必须是有限数字"
-            with self.lock:
-                self.overrides[code] = {"mode": "fixed", "value": number}
-            return True, "已设为固定值"
-        if mode == "formula":
-            expr = (expr or "").strip()
-            if not expr:
-                return False, "函数表达式不能为空"
-            try:
-                compiled = compile(expr, "<公式>", "eval")
-                env = dict(EXPR_GLOBALS)
-                env["t"] = 0.0
-                sample = eval(compiled, {"__builtins__": {}}, env)  # noqa: S307
-                float(sample)
-            except Exception as exc:
-                return False, f"表达式无效：{exc}"
-            with self.lock:
-                self.overrides[code] = {"mode": "formula", "expr": expr, "_compiled": compiled}
-            return True, "已设为函数表达式"
-        return False, "未知模式"
-
-    def set_script(self, source: str) -> tuple[bool, str]:
-        source = (source or "").strip()
-        if not source:
-            with self.lock:
-                self.script_source = ""
-                self.script_func = None
-                self.script_error = ""
-            return True, "已清除自定义函数脚本"
-        namespace: dict = {"math": math, "random": random}
-        try:
-            exec(compile(source, "<自定义函数>", "exec"), namespace)  # noqa: S102 用户本地脚本
-        except Exception as exc:
-            return False, f"脚本语法错误：{exc}"
-        func = namespace.get("value")
-        if not callable(func):
-            return False, "脚本必须定义函数 value(t, code)"
-        try:
-            func(0.0, "S-04")
-        except Exception as exc:
-            return False, f"函数示例调用失败：{exc}"
-        with self.lock:
-            self.script_source = source
-            self.script_func = func
-            self.script_error = ""
-        return True, "自定义函数已生效"
-
-    def reset_all(self) -> None:
-        with self.lock:
-            self.overrides.clear()
-            self.script_source = ""
-            self.script_func = None
-            self.script_error = ""
-            self.actuator_mode = "auto"
-
-    def snapshot(self) -> dict:
-        moment = now_dt()
-        with self.lock:
-            script_active = self.script_func is not None
-            script_source = self.script_source
-            script_error = self.script_error
-            overrides = {k: dict(v) for k, v in self.overrides.items()}
-            last_ts = self.last_report_ts
-            last_ok = self.last_report_ok
-            last_error = self.last_error
-            seq = self.seq
-            last_uploaded = dict(self.last_uploaded)
-            actuator_mode = self.actuator_mode
-            active_task = dict(self.active_task) if self.active_task else None
-            cameras = [dict(c) for c in self.cameras]
-            cameras_error = self.cameras_error
-        sensors = []
-        for node_sn, codes in NODE_SENSORS.items():
-            for code in codes:
-                name, unit, rmin, rmax = SENSOR_INFO[code]
-                value, source, error = self.compute(code, moment)
-                override = overrides.get(code) or {}
-                sensors.append({
-                    "code": code, "name": name, "unit": unit,
-                    "range_min": rmin, "range_max": rmax, "node": node_sn,
-                    "value": value, "source": source, "error": error,
-                    "last_value": last_uploaded.get(code),
-                    "mode": override.get("mode", "auto"),
-                    "fixed_value": override.get("value") if override.get("mode") == "fixed" else None,
-                    "expr": override.get("expr") if override.get("mode") == "formula" else "",
-                    "out_of_range": not (rmin <= value <= rmax),
-                    "script_active": script_active,
-                })
-        remaining = 0
-        if active_task and time.time() < active_task["until"]:
-            remaining = round(active_task["until"] - time.time(), 1)
-        relay_on = actuator_mode == "on" or (actuator_mode == "auto" and bool(active_task and remaining > 0))
-        actuators = [{
-            "code": "RELAY", "name": "灌溉继电器 / 电磁阀", "node": COMMAND_NODE, "pin": "GPIO6",
-            "state": relay_on, "mode": actuator_mode,
-            "task_id": active_task["task_id"] if active_task else None,
-            "remaining_sec": remaining,
-            "active": bool(active_task and remaining > 0),
-        }]
-        camera_items = []
-        for cam in cameras:
-            stream = cam.get("stream")
-            frame_url = cam.get("frame_url")
-            camera_items.append({
-                **cam,
-                "full_stream": self.url.rstrip("/") + stream if stream else None,
-                "full_frame": self.url.rstrip("/") + frame_url if frame_url else None,
-                "full_snapshot": self.url.rstrip("/") + cam["snapshot"] if cam.get("snapshot") else None,
-            })
-        return {
-            "url": self.url,
-            "farm_id": FARM_ID,
-            "nodes": [{"sn": n, "name": NODE_NAMES[n], "codes": c} for n, c in NODE_SENSORS.items()],
-            "sensors": sensors,
-            "actuators": actuators,
-            "cameras": camera_items,
-            "cameras_error": cameras_error,
-            "interval": self.interval,
-            "heartbeat_interval": self.heartbeat_interval,
-            "command_interval": self.command_interval,
-            "elapsed_sec": round(self.elapsed(), 1),
-            "connected": last_ok,
-            "last_report_ts": last_ts,
-            "last_error": last_error,
-            "seq": seq,
-            "script_active": script_active,
-            "script_source": script_source,
-            "script_error": script_error,
-        }
-
-
-# ---------------------------------------------------------------- HTTP 上报（与 ESP32 固件同一套协议）
-
-
+# ------------------------------------------------ 旧版 HTTP 辅助（保持兼容）
 def post_json(state: SimState, path: str, payload: dict):
-    data = json.dumps(payload).encode("utf-8")
-    req = urllib.request.Request(state.url.rstrip("/") + path, data=data, method="POST",
-                                 headers={"Content-Type": "application/json", "User-Agent": "MicroFarmSim/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
-            body = resp.read().decode("utf-8", "replace")
-            parsed = json.loads(body) if body else {}
-            return parsed if parsed.get("code", 0) == 0 else None
-    except urllib.error.HTTPError as exc:
-        msg = f"HTTP {exc.code}: {exc.read().decode('utf-8', 'replace')[:160]}"
-        print(f"[HTTP] POST {path} 失败 {msg}")
-    except Exception as exc:
-        msg = str(exc)
-        print(f"[HTTP] POST {path} 异常: {exc}")
-    state.last_error = msg
-    return None
+    result = state.transport.send(path, payload)
+    if not result.ok:
+        state.last_error = result.error or "上报失败"
+        print(f"[HTTP] POST {path} 失败 {state.last_error}")
+        return None
+    return result.body
 
 
 def get_json(state: SimState, path: str):
-    req = urllib.request.Request(state.url.rstrip("/") + path, headers={"User-Agent": "MicroFarmSim/1.0"})
-    try:
-        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
-            body = resp.read().decode("utf-8", "replace")
-            parsed = json.loads(body) if body else {}
-            return parsed if parsed.get("code", 0) == 0 else None
-    except Exception as exc:
-        print(f"[HTTP] GET {path} 异常: {exc}")
-    return None
+    result = state.transport.get(path)
+    if not result.ok:
+        print(f"[HTTP] GET {path} 异常: {result.error}")
+        return None
+    return result.body
 
 
 def send_heartbeat(state: SimState) -> bool:
     ok = True
-    for node_sn, meta in NODE_META.items():
-        payload = {"node_sn": node_sn, "battery": meta["battery"], "rssi": meta["rssi"]}
+    for sn in state.active_node_sns:
+        node = state.node_by_sn.get(sn)
+        if not node or state.faults.node_offline(sn):
+            continue
+        payload = {"node_sn": sn, "battery": int(node.get("battery", 0)),
+                   "rssi": int(node.get("rssi", 0))}
         if post_json(state, "/api/devices/heartbeat", payload) is None:
             ok = False
     return ok
@@ -549,67 +239,49 @@ def send_heartbeat(state: SimState) -> bool:
 def send_telemetry_snapshot(state: SimState, moment: datetime, seq: int, report: bool = True) -> bool:
     ok = True
     ts = ts_str(moment)
-    for node_sn, codes in NODE_SENSORS.items():
+    now_ts = moment.replace(tzinfo=TZ).timestamp()
+    for sn in state.active_node_sns:
+        node = state.node_by_sn.get(sn)
+        if not node or state.faults.node_offline(sn):
+            continue
         measurements = []
-        for code in codes:
-            value, _, _ = state.compute(code, moment)
-            measurements.append({"sensor_code": code, "value": value, "ts": ts, "quality": 0})
-        payload = {"node_sn": node_sn, "farm_id": FARM_ID, "seq": seq, "measurements": measurements}
+        for sensor in node.get("sensors", []):
+            value = state._sample_value(node, sensor, now_ts, noisy=True)
+            measurements.append({"sensor_code": sensor["code"], "value": value,
+                                 "ts": ts, "quality": 0})
+        payload = {"node_sn": sn, "farm_id": state.farm_id, "seq": seq,
+                   "measurements": measurements}
         if post_json(state, "/api/telemetry/batch", payload) is None:
             ok = False
         else:
-            # 只有真正上报成功才更新面板上的“当前上传值”
             state.record_upload({m["sensor_code"]: m["value"] for m in measurements})
     if report:
         with state.lock:
             state.last_report_ok = ok
-            state.last_report_ts = ts_str(now_dt())
+            state.last_report_ts = ts_str(state.clock.dt_at(state.clock.now()))
             if ok:
                 state.last_error = ""
     return ok
 
 
 def poll_commands(state: SimState):
-    """与固件相同：轮询待执行灌溉指令，回执 running / done；任务状态写入 state.active_task。"""
-    with state.lock:
-        task = dict(state.active_task) if state.active_task else None
-    if task and time.time() >= task["until"]:
-        act = task["task_id"]
-        if post_json(state, f"/api/devices/{COMMAND_NODE}/commands/{act}/ack",
-                     {"status": "done", "result": "电脑端模拟执行完成"}) is not None:
-            print(f"[灌溉] task={act} 到时关闭继电器（done）")
-        with state.lock:
-            state.active_task = None
-        return
-    if task is not None:
-        return
-    data = get_json(state, f"/api/devices/{COMMAND_NODE}/commands")
-    if not data:
-        return
-    for cmd in (data.get("data") or {}).get("commands", []):
-        action = cmd.get("action")
-        task_id = cmd.get("task_id")
-        if action == "start":
-            duration = int(cmd.get("duration_sec") or 300)
-            if post_json(state, f"/api/devices/{COMMAND_NODE}/commands/{task_id}/ack",
-                         {"status": "running", "result": "电脑端模拟吸合继电器"}) is not None:
-                print(f"[灌溉] task={task_id} 启动 {duration} 秒（running）")
-            with state.lock:
-                state.active_task = {"task_id": task_id, "until": time.time() + duration, "duration": duration}
-            return
-        if action == "stop":
-            if post_json(state, f"/api/devices/{COMMAND_NODE}/commands/{task_id}/ack",
-                         {"status": "done", "result": "电脑端模拟关闭继电器"}) is not None:
-                print(f"[灌溉] task={task_id} 停止（done）")
-            with state.lock:
-                state.active_task = None
-            return
+    state._poll_commands(state.clock.now())
 
 
 def refresh_cameras(state: SimState) -> None:
     """从平台 /api/cameras 拉取统一摄像头列表与在线状态（不区分农园）。"""
     state.cameras_fetched_at = time.time()
-    payload = get_json(state, "/api/cameras")
+    payload = None
+    try:
+        req = urllib.request.Request(state.url.rstrip("/") + "/api/cameras",
+                                     headers={"User-Agent": "MicroFarmSim/2.0"})
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT) as resp:
+            body = resp.read().decode("utf-8", "replace")
+            parsed = json.loads(body) if body else {}
+            if parsed.get("code", 0) == 0:
+                payload = parsed
+    except Exception:
+        payload = None
     with state.lock:
         if payload is not None:
             state.cameras = payload.get("data") or []
@@ -624,20 +296,7 @@ def camera_poll_loop(state: SimState) -> None:
         time.sleep(10)
 
 
-def backfill(state: SimState, minutes: int) -> None:
-    if minutes <= 0:
-        return
-    print(f"[回填] 生成最近 {minutes} 分钟历史数据（+8 时区，与服务器时间一致）...")
-    current = now_dt().replace(second=0, microsecond=0)
-    for offset in range(minutes, 0, -1):
-        moment = current - timedelta(minutes=offset)
-        send_telemetry_snapshot(state, moment, seq=offset, report=False)
-        if offset % 10 == 0:
-            print(f"[回填] 剩余 {offset} 分钟")
-    print("[回填] 完成")
-
-
-# ---------------------------------------------------------------- 本地控制面板 HTTP 服务
+# ------------------------------------------------ 本地控制面板 HTTP 服务
 
 
 class PanelHandler(BaseHTTPRequestHandler):
@@ -681,6 +340,12 @@ class PanelHandler(BaseHTTPRequestHandler):
         if path == "/api/state":
             self._json({"ok": True, "data": self.state.snapshot()})
             return
+        if path == "/api/faults":
+            self._json({"ok": True, "data": self.state.faults.snapshot(self.state.clock.now())})
+            return
+        if path == "/api/scenarios":
+            self._json({"ok": True, "data": list_scenarios(self.state.config)})
+            return
         if path == "/api/video/state":
             if self.video_manager is None:
                 self._json({"ok": True, "data": {"status": "idle", "error": "视频服务未启动"}})
@@ -715,7 +380,6 @@ class PanelHandler(BaseHTTPRequestHandler):
         self._json({"ok": False, "message": "Not Found"}, 404)
 
     def _upload_video(self):
-        """接收原始视频字节并保存到 videos 目录，随后自动开始后台解码。"""
         if self.video_manager is None:
             self._json({"ok": False, "message": "视频服务未启动（请勿使用 --no-video）"}, 400)
             return
@@ -799,9 +463,8 @@ class PanelHandler(BaseHTTPRequestHandler):
                 self._json({"ok": False, "message": "未知分区"}, 400)
                 return
             port = ZONE_PORTS[zone]
-            with ZONE_LOCK:  # 防止双击/并发指派各起一个实例
+            with ZONE_LOCK:
                 killed = kill_zone_processes(port)
-                # 兜底：如果还有任何监听该端口的进程（比如不是 camera_service），也清掉
                 for _ in range(3):
                     old = pid_on_port(port)
                     if not old:
@@ -846,9 +509,56 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._json({"ok": True, "message": "已恢复全部为自动模型"})
             return
         if path == "/api/report-now":
-            state.report_event.set()
-            state.force_heartbeat.set()
+            state.force_report_now()
             self._json({"ok": True, "message": "已触发立即上报"})
+            return
+        # ---------------- 新增控制面 ----------------
+        if path in ("/api/control", "/api/control/start", "/api/control/pause",
+                    "/api/control/resume", "/api/control/stop"):
+            action = path.rsplit("/", 1)[-1] if path != "/api/control" else str(body.get("action") or "")
+            ok, message = state.control(action)
+            self._json({"ok": ok, "message": message, "data": state.snapshot()},
+                       200 if ok else 400)
+            return
+        if path == "/api/params":
+            applied = state.set_params(body)
+            self._json({"ok": True, "message": "参数已更新", "data": applied})
+            return
+        if path == "/api/faults/inject":
+            ftype = body.get("type") or body.get("fault_type")
+            params = dict(body.get("params") or {})
+            for key in ("delay_sec", "loss_rate", "duplicate_rate", "offset", "factor",
+                        "value", "drift_per_sec", "rate", "offset_sec"):
+                if key in body and key not in params:
+                    params[key] = body[key]
+            try:
+                fault = state.inject_fault(
+                    str(ftype), target=body.get("target"),
+                    params=params, duration=body.get("duration"))
+            except ValueError as exc:
+                self._json({"ok": False, "message": str(exc)}, 400)
+                return
+            self._json({"ok": True, "message": f"已注入故障：{ftype}", "data": fault})
+            return
+        if path == "/api/faults/clear":
+            all_faults = bool(body.get("all")) or not any(
+                body.get(k) for k in ("fault_id", "type", "fault_type", "target"))
+            removed = state.clear_faults(
+                fault_type=body.get("type") or body.get("fault_type"),
+                fault_id=body.get("fault_id"), all_faults=all_faults)
+            self._json({"ok": True, "message": f"已清除 {removed} 个故障",
+                        "data": {"removed": removed}})
+            return
+        if path == "/api/scenario/start":
+            name = str(body.get("name") or "")
+            ok, message, _sc = state.start_scenario(name, body.get("speed"))
+            self._json({"ok": ok, "message": message,
+                        "data": state.scenario.state(state.clock.now())}, 200 if ok else 404)
+            return
+        if path == "/api/scenario/stop":
+            ok, message = state.stop_scenario()
+            self._json({"ok": ok, "message": message,
+                        "data": state.scenario.state(state.clock.now())})
             return
         self._json({"ok": False, "message": "Not Found"}, 404)
 
@@ -868,7 +578,6 @@ def start_panel(state: SimState, port: int,
 
 
 def start_video_server(manager: camera_service.VideoManager | None, port: int) -> ThreadingHTTPServer | None:
-    """启动本地视频摄像头 HTTP 服务（与 ESP32 相同的 /stream 与 /capture 协议）。"""
     if manager is None:
         return None
     try:
@@ -883,15 +592,40 @@ def start_video_server(manager: camera_service.VideoManager | None, port: int) -
         return None
 
 
-# ---------------------------------------------------------------- 主流程
+def backfill(state: SimState, minutes: int) -> None:
+    if minutes <= 0:
+        return
+    print(f"[回填] 生成最近 {minutes} 分钟历史数据（+8 时区，与服务器时间一致）...")
+    current = state.clock.now_dt().replace(second=0, microsecond=0)
+    for offset in range(minutes, 0, -1):
+        moment = current - timedelta(minutes=offset)
+        send_telemetry_snapshot(state, moment, seq=offset, report=False)
+        if offset % 10 == 0:
+            print(f"[回填] 剩余 {offset} 分钟")
+    print("[回填] 完成")
+
+
+# ------------------------------------------------ 主流程
 
 
 def run(args) -> None:
-    url = args.url.rstrip("/")
-    state = SimState(url, args.interval, args.heartbeat, args.command_interval)
+    url = (args.url or "http://127.0.0.1:5001").rstrip("/")
+    if args.role:
+        args.role = str(args.role).lower()
+    state = SimState(
+        url=url, interval=args.interval, heartbeat=args.heartbeat,
+        command_interval=args.command_interval,
+        config=load_config(args.config),
+        role=args.role, node_sn=args.node,
+        seed=args.seed, speed=args.speed,
+    )
+    state.url = url
     print("=" * 60)
-    print(f"Computer微农园 电脑模拟节点 -> {url}")
-    print(f"节点: {', '.join(NODE_SENSORS)}；执行器轮询节点: {COMMAND_NODE}")
+    print(f"Computer微农园 配置驱动模拟器 -> {url}")
+    print(f"角色: {state.role}；节点: {', '.join(state.active_node_sns)}；"
+          f"执行器节点: {state.command_node}")
+    print(f"种子: {state.seed}；虚拟时钟倍速: {state.clock.speed()}x；"
+          f"上报周期: {state.interval}s；传输: {state.transport.name}")
     print("=" * 60)
     panel_server = None
     video_server = None
@@ -915,40 +649,27 @@ def run(args) -> None:
         except OSError as exc:
             print(f"[警告] 面板端口 {args.panel_port} 启动失败：{exc}")
 
-    if not send_heartbeat(state):
-        print("[警告] 首次心跳失败，请检查服务器地址/网络；后续会继续重试")
-    backfill(state, 0 if args.no_backfill else args.backfill)
-    send_telemetry_snapshot(state, now_dt(), seq=0)
+    if args.no_backfill:
+        args.backfill = 0
+    backfill(state, args.backfill)
+    if args.scenario:
+        ok, msg, _sc = state.start_scenario(args.scenario)
+        print(f"[场景] {msg}")
     if args.once:
-        print("[完成] --once 单轮上报结束")
+        ok = state.run_once()
+        print(f"[完成] --once 单轮上报结束：{'成功' if ok else '失败'}")
         if panel_server:
             panel_server.shutdown()
+        if video_server:
+            video_server.shutdown()
         return
 
-    seq = 1
-    last_heartbeat = 0.0
-    last_telemetry = 0.0
-    last_command = 0.0
+    state.tick()
     print("[运行中] 保持本窗口开启，Ctrl-C 停止")
     try:
         while True:
-            now = time.time()
-            if state.report_event.is_set() or now - last_telemetry >= state.interval:
-                state.report_event.clear()
-                ok = send_telemetry_snapshot(state, now_dt(), seq)
-                if ok:
-                    seq += 1
-                    state.seq = seq - 1
-                    print(f"[上报] seq={seq - 1} 时间={ts_str(now_dt())}")
-                last_telemetry = now
-            if state.force_heartbeat.is_set() or now - last_heartbeat >= state.heartbeat_interval:
-                state.force_heartbeat.clear()
-                send_heartbeat(state)
-                last_heartbeat = now
-            if now - last_command >= state.command_interval:
-                poll_commands(state)
-                last_command = now
-            time.sleep(0.2)
+            state.tick()
+            time.sleep(0.1)
     except KeyboardInterrupt:
         print("\n[停止] 模拟器已退出")
     finally:
@@ -956,15 +677,22 @@ def run(args) -> None:
             panel_server.shutdown()
         if video_server:
             video_server.shutdown()
+        state.transport.close()
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Computer微农园 电脑端模拟节点（带本地控制面板）")
+    parser = argparse.ArgumentParser(description="Computer微农园 配置驱动模拟器（带本地控制面板）")
+    parser.add_argument("--config", default=None, help="YAML 配置文件路径（默认 simulator/config.yaml）")
     parser.add_argument("--url", default="http://127.0.0.1:5001", help="平台地址")
-    parser.add_argument("--interval", type=int, default=10, help="遥测上报周期（秒）")
-    parser.add_argument("--heartbeat", type=int, default=30, help="心跳周期（秒）")
-    parser.add_argument("--command-interval", type=int, default=5, help="指令轮询周期（秒）")
-    parser.add_argument("--backfill", type=int, default=65, help="启动时回填历史分钟数，0 关闭")
+    parser.add_argument("--role", choices=["device", "gateway"], default=None, help="运行角色")
+    parser.add_argument("--node", default=None, help="device 模式模拟的节点编号")
+    parser.add_argument("--interval", type=float, default=None, help="遥测上报周期（秒，覆盖配置）")
+    parser.add_argument("--heartbeat", type=float, default=None, help="心跳周期（秒）")
+    parser.add_argument("--command-interval", type=float, default=None, help="指令轮询周期（秒）")
+    parser.add_argument("--speed", type=float, default=None, help="虚拟时钟倍速")
+    parser.add_argument("--seed", type=int, default=None, help="随机种子（固定可复现）")
+    parser.add_argument("--scenario", default=None, help="启动后自动回放的场景名")
+    parser.add_argument("--backfill", type=int, default=0, help="启动时回填历史分钟数，0 关闭")
     parser.add_argument("--no-backfill", action="store_true", help="不回填历史")
     parser.add_argument("--once", action="store_true", help="只发一轮心跳+遥测后退出（联调用）")
     parser.add_argument("--panel-port", type=int, default=8300, help="本地控制面板端口")
