@@ -2,9 +2,10 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>微农云智 · 管理控制台</title>
   <link rel="icon" type="image/svg+xml" href="{{ static_url('favicon.svg') }}">
+  <link rel="stylesheet" href="{{ static_url('vendor/bootstrap/bootstrap.min.css') }}">
   <link rel="stylesheet" href="{{ static_url('style.css') }}">
 </head>
 <body>
@@ -42,18 +43,18 @@
         <h2 id="pageTitle">工作台</h2>
         <p id="pageSub" class="muted">运行概况与快捷操作</p>
       </div>
-      <div class="top-actions">
-        <button id="refreshBtn" class="ghost-btn" type="button">刷新</button>
+      <div class="top-actions d-flex flex-wrap align-items-center gap-2">
+        <button id="refreshBtn" class="ghost-btn btn" type="button">刷新</button>
         </div>
     </header>
 
     <section id="view-overview" class="view active">
-      <div class="kpi-grid">
-        <article class="kpi-card"><span>空气温度</span><strong id="kAirTemp">--</strong><em>℃</em></article>
-        <article class="kpi-card"><span>空气湿度</span><strong id="kAirHumi">--</strong><em>%</em></article>
-        <article class="kpi-card"><span>土壤湿度</span><strong id="kSoil">--</strong><em>%</em></article>
-        <article class="kpi-card"><span>在线设备</span><strong id="kNodes">--</strong><em>台</em></article>
-        <article class="kpi-card warn"><span>待处理告警</span><strong id="kAlarms">--</strong><em>条</em></article>
+      <div class="kpi-grid row row-cols-2 row-cols-md-3 row-cols-xl-5 g-2 g-md-3">
+        <article class="kpi-card col"><span>空气温度</span><strong id="kAirTemp">--</strong><em>℃</em></article>
+        <article class="kpi-card col"><span>空气湿度</span><strong id="kAirHumi">--</strong><em>%</em></article>
+        <article class="kpi-card col"><span>土壤湿度</span><strong id="kSoil">--</strong><em>%</em></article>
+        <article class="kpi-card col"><span>在线设备</span><strong id="kNodes">--</strong><em>台</em></article>
+        <article class="kpi-card warn col"><span>待处理告警</span><strong id="kAlarms">--</strong><em>条</em></article>
       </div>
 
       <div class="overview-grid">
@@ -76,7 +77,7 @@
 
         <article class="card device-card">
           <div class="card-head"><h3>节点状态</h3><span id="nodeSummary" class="muted">--</span></div>
-          <div class="table-wrap">
+          <div class="table-wrap table-responsive">
             <table>
               <thead><tr><th>节点</th><th>位置</th><th>电量</th><th>信号</th><th>最后心跳</th><th>状态</th></tr></thead>
               <tbody id="overviewNodes"></tbody>
@@ -97,7 +98,7 @@
     </section>
 
     <section id="view-data" class="view">
-      <div class="toolbar">
+      <div class="toolbar d-flex flex-wrap align-items-center gap-2">
         <select id="metricSelect" class="select">
           <option value="soil_moisture">土壤湿度</option>
           <option value="soil_temperature">土壤温度</option>
@@ -145,7 +146,7 @@
       <div class="two-col">
         <article class="card">
           <div class="card-head"><h3>网关</h3><span class="muted">心跳超过 90 秒自动离线</span></div>
-          <div class="table-wrap"><table>
+          <div class="table-wrap table-responsive"><table>
             <thead><tr><th>编号</th><th>型号</th><th>固件</th><th>IP</th><th>最后心跳</th><th>状态</th></tr></thead>
             <tbody id="gatewayTable"></tbody>
           </table></div>
@@ -164,14 +165,14 @@
       </div>
       <article class="card">
         <div class="card-head"><h3>传感器节点</h3><span class="muted">支持修改位置、电量与状态</span></div>
-        <div class="table-wrap"><table>
+        <div class="table-wrap table-responsive"><table>
           <thead><tr><th>节点</th><th>类型</th><th>网关</th><th>位置</th><th>电量</th><th>信号</th><th>状态</th><th>操作</th></tr></thead>
           <tbody id="deviceTable"></tbody>
         </table></div>
       </article>
       <article class="card">
         <div class="card-head"><h3>传感器配置</h3><span class="muted">采集周期 1～60 分钟，校准偏移实时生效</span></div>
-        <div class="table-wrap"><table>
+        <div class="table-wrap table-responsive"><table>
           <thead><tr><th>编号</th><th>类型</th><th>单位</th><th>节点</th><th>周期(min)</th><th>校准偏移</th><th>状态</th><th>操作</th></tr></thead>
           <tbody id="sensorTable"></tbody>
         </table></div>
@@ -207,7 +208,7 @@
       </div>
       <article class="card">
         <div class="card-head"><h3>摄像头列表</h3></div>
-        <div class="table-wrap"><table>
+        <div class="table-wrap table-responsive"><table>
           <thead><tr><th>名称</th><th>地址</th><th>分辨率</th><th>状态</th><th>操作</th></tr></thead>
           <tbody id="cameraTable"></tbody>
         </table></div>
@@ -232,7 +233,7 @@
       </div>
       <article class="card">
         <div class="card-head"><h3>灌溉任务</h3><span class="muted">状态：待执行 / 灌溉中 / 完成 / 故障 / 取消</span></div>
-        <div class="table-wrap"><table>
+        <div class="table-wrap table-responsive"><table>
           <thead><tr><th>#</th><th>动作</th><th>时长</th><th>操作人</th><th>状态</th><th>创建时间</th><th>结果</th><th>操作</th></tr></thead>
           <tbody id="irrigationTable"></tbody>
         </table></div>
@@ -286,7 +287,7 @@
       </article>
       <article class="card">
         <div class="card-head"><h3>用户列表</h3></div>
-        <div class="table-wrap"><table>
+        <div class="table-wrap table-responsive"><table>
           <thead><tr><th>账号</th><th>姓名</th><th>手机号</th><th>角色</th><th>状态</th><th>最后登录</th><th>操作</th></tr></thead>
           <tbody id="userTable"></tbody>
         </table></div>
@@ -296,7 +297,7 @@
     <section id="view-audit" class="view">
       <div class="toolbar"><button id="exportAuditBtn" class="ghost-btn" type="button">导出 CSV</button></div>
       <article class="card">
-        <div class="table-wrap"><table>
+        <div class="table-wrap table-responsive"><table>
           <thead><tr><th>时间</th><th>用户</th><th>动作</th><th>对象</th><th>结果</th><th>IP</th></tr></thead>
           <tbody id="auditTable"></tbody>
         </table></div>
@@ -306,7 +307,7 @@
     <section id="view-settings" class="view">
       <article class="card">
         <div class="card-head"><h3>阈值规则</h3><span class="muted">连续越界达到次数后生成告警</span></div>
-        <div class="table-wrap"><table>
+        <div class="table-wrap table-responsive"><table>
           <thead><tr><th>指标</th><th>下限</th><th>上限</th><th>连续次数</th><th>告警等级</th><th>启用</th><th>操作</th></tr></thead>
           <tbody id="thresholdTable"></tbody>
         </table></div>
@@ -316,6 +317,7 @@
     <div id="toast" class="console-toast"></div>
   </main>
 </div>
+<script src="{{ static_url('vendor/bootstrap/bootstrap.bundle.min.js') }}"></script>
 <script src="{{ static_url('app.js') }}"></script>
 </body>
 </html>

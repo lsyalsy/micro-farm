@@ -354,6 +354,28 @@ def test_irrigation_success(client):
     assert body["data"]["task_id"] > 0
 
 
+def test_irrigation_stop_allows_null_duration(client):
+    login(client)
+    res = client.post("/api/control/irrigation", json={
+        "farm_id": 1, "gateway_id": 1, "action": "stop", "duration": 0,
+        "nonce": "test-stop-nonce-001"
+    })
+    assert res.status_code == 200
+    task_id = res.get_json()["data"]["task_id"]
+    row = dbx.connect(client.application.config).execute(
+        "SELECT action, duration_sec FROM irrigation_task WHERE task_id=?", (task_id,)).fetchone()
+    assert row["action"] == "stop" and row["duration_sec"] is None
+
+
+def test_irrigation_rejects_invalid_start_duration(client):
+    login(client)
+    res = client.post("/api/control/irrigation", json={
+        "farm_id": 1, "gateway_id": 1, "action": "start", "duration": 0,
+        "nonce": "test-bad-duration-001"
+    })
+    assert res.status_code == 422
+
+
 def test_irrigation_duplicate_nonce(client):
     login(client)
     payload = {"farm_id": 1, "gateway_id": 1, "action": "start", "duration": 60, "nonce": "same-nonce"}
@@ -394,7 +416,7 @@ def test_alarms_and_ack(app, client):
 
 def test_pest_high_confidence(client):
     login(client, "grower", "grower123")
-    data = {"image": (io.BytesIO(b"fake-jpeg-bytes"), "early_blight.jpg")}
+    data = {"image": (io.BytesIO(b"\xff\xd8\xff\xe0fake-jpeg-bytes"), "early_blight.jpg")}
     res = client.post("/api/pest/analyze", data=data, content_type="multipart/form-data")
     body = res.get_json()
     assert res.status_code == 200
@@ -578,7 +600,7 @@ def test_history_stats_and_csv_export(client):
 
 def test_pest_reports_list(client):
     login(client)
-    data = {"image": (io.BytesIO(b"fake-jpeg-bytes"), "early_blight.jpg")}
+    data = {"image": (io.BytesIO(b"\xff\xd8\xff\xe0fake-jpeg-bytes"), "early_blight.jpg")}
     assert client.post("/api/pest/analyze", data=data, content_type="multipart/form-data").status_code == 200
     reports = client.get("/api/pest/reports?farm_id=1").get_json()["data"]
     assert len(reports) >= 1
@@ -833,3 +855,321 @@ def test_snapshot_stream_stops_after_failures(monkeypatch):
     assert frames == []
     assert calls["count"] == 2
 
+
+
+def test_screen_offline_device_metrics_marked_stale_and_not_fresh(app, client):
+    """读数仍在新鲜期内但设备离线：顶部状态等待、在线数 0，指标降级标记过期。"""
+    con = dbx.connect(app.config)
+    try:
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        sensor = con.execute(
+            "SELECT s.sensor_id, s.node_id, n.farm_id FROM sensor s "
+            "JOIN sensor_node n ON n.node_id=s.node_id "
+            "WHERE s.measure_type='air_temperature' AND n.farm_id=1 LIMIT 1").fetchone()
+        con.execute(
+            "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+            "VALUES ('offline-fresh-reading', ?, ?, ?, ?, 23.45, '℃', 0)",
+            (sensor["sensor_id"], sensor["node_id"], sensor["farm_id"], ts))
+        con.execute("UPDATE sensor_node SET status=1, last_heartbeat='2000-01-01 00:00:00'")
+        con.execute("UPDATE gateway SET status=1, last_heartbeat='2000-01-01 00:00:00'")
+        con.commit()
+    finally:
+        con.close()
+    body = client.get("/api/screen/dashboard?farm_id=1").get_json()
+    assert body["fresh"] is False
+    assert body["summary"]["online_devices"] == 0
+    assert body["device"]["status"] == "offline"
+    temp = body["latest"]["air_temperature"]
+    assert temp["value"] == 23.45
+    assert temp["stale"] is True
+    assert temp["degraded"] is True
+
+
+def test_screen_fresh_tracks_online_device_and_per_metric_stale(app, client):
+    """在线节点的新鲜读数才实时；同一视图内离线节点的指标单独标记过期。"""
+    con = dbx.connect(app.config)
+    try:
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        rows = {}
+        for code in ("S-02", "S-04"):
+            row = con.execute(
+                "SELECT s.sensor_id, s.node_id, s.unit, n.farm_id, n.node_sn FROM sensor s "
+                "JOIN sensor_node n ON n.node_id=s.node_id WHERE s.sensor_code=?", (code,)).fetchone()
+            rows[code] = row
+        # N-01 离线但土壤湿度读数在新鲜期内；N-02 在线且空气温度新鲜
+        con.execute("UPDATE sensor_node SET status=1, last_heartbeat='2000-01-01 00:00:00'")
+        con.execute("UPDATE sensor_node SET status=1, last_heartbeat=? WHERE node_sn='N-02'", (ts,))
+        con.execute("UPDATE gateway SET status=1, last_heartbeat=?", (ts,))
+        con.execute(
+            "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+            "VALUES ('stale-moisture', ?, ?, ?, ?, 41.2, '%', 0)",
+            (rows["S-02"]["sensor_id"], rows["S-02"]["node_id"], rows["S-02"]["farm_id"], ts))
+        con.execute(
+            "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+            "VALUES ('live-air', ?, ?, ?, ?, 25.6, '℃', 0)",
+            (rows["S-04"]["sensor_id"], rows["S-04"]["node_id"], rows["S-04"]["farm_id"], ts))
+        con.commit()
+    finally:
+        con.close()
+    body = client.get("/api/screen/dashboard?farm_id=1").get_json()
+    assert body["fresh"] is True
+    assert body["summary"]["online_devices"] == 1
+    assert body["device"]["device_id"] == "N-02"
+    assert body["device"]["status"] == "online"
+    assert body["latest"]["air_temperature"]["value"] == 25.6
+    assert body["latest"]["air_temperature"]["stale"] is False
+    assert body["latest"]["soil_moisture"]["value"] == 41.2
+    assert body["latest"]["soil_moisture"]["stale"] is True
+    assert body["latest"]["soil_moisture"]["degraded"] is True
+
+
+def test_screen_device_card_prefers_current_farm_when_all_offline(app, client):
+    """全部节点离线时设备卡片优先当前 Farm1 最近活跃节点，而非 Farm2 N-REAL。"""
+    con = dbx.connect(app.config)
+    try:
+        owner_id = con.execute("SELECT user_id FROM sys_user WHERE username='admin'").fetchone()[0]
+        farm_id = con.insert(
+            "INSERT INTO farm (farm_code, name, longitude, latitude, owner_id, is_public, status) "
+            "VALUES ('F-OFFLINE', '离线测试农园', 104.0, 30.0, ?, 1, 1)", (owner_id,))
+        gateway_id = con.insert(
+            "INSERT INTO gateway (gateway_sn, model, status, farm_id, last_heartbeat) "
+            "VALUES ('GW-OFFLINE', 'TEST', 1, ?, '2020-01-01 00:00:00')", (farm_id,))
+        con.insert(
+            "INSERT INTO sensor_node (node_sn, node_type, location, status, gateway_id, farm_id, last_heartbeat) "
+            "VALUES ('N-REAL', 'air', 'Farm2 气象节点', 1, ?, ?, '2020-01-01 00:00:00')",
+            (gateway_id, farm_id))
+        con.execute("UPDATE sensor_node SET status=1, last_heartbeat='2000-01-01 00:00:00' "
+                    "WHERE farm_id=1")
+        con.commit()
+    finally:
+        con.close()
+    unified = client.get("/api/screen/dashboard").get_json()
+    assert unified["summary"]["online_devices"] == 0
+    assert unified["fresh"] is False
+    assert unified["device"]["device_id"] == "N-01"
+    assert unified["device"]["status"] == "offline"
+
+    con = dbx.connect(app.config)
+    try:
+        con.execute("UPDATE sensor_node SET last_heartbeat='2000-01-03 00:00:00' WHERE node_sn='N-02'")
+        con.commit()
+    finally:
+        con.close()
+    unified2 = client.get("/api/screen/dashboard").get_json()
+    assert unified2["device"]["device_id"] == "N-02"
+
+
+def test_screen_camera_offline_clears_stale_frame_contract(client):
+    """离线 / 超过时限无新帧的直传摄像头标记 frame_fresh=False，大屏代码清空旧帧。"""
+    login(client)
+    created = client.post("/api/cameras", json={
+        "name": "离线清帧测试", "farm_id": 1, "source_type": "upload"})
+    assert created.status_code == 200
+    data = created.get_json()["data"]
+    camera_id, token = data["camera_id"], data["upload_token"]
+    upload_url = f"/api/device/cameras/{camera_id}/frame"
+    assert client.post(upload_url, data=JPEG_BYTES, content_type="image/jpeg",
+                       headers={"X-Camera-Token": token}).status_code == 200
+    cameras = client.get("/api/cameras?view=screen").get_json()["data"]
+    cam = next(c for c in cameras if c["camera_id"] == camera_id)
+    assert cam["online"] is True and cam["frame_fresh"] is True
+
+    from pathlib import Path as _Path
+    con = dbx.connect(client.application.config)
+    try:
+        con.execute("UPDATE camera SET last_frame_at='2000-01-01 00:00:00' WHERE camera_id=?",
+                    (camera_id,))
+        con.commit()
+    finally:
+        con.close()
+    cameras = client.get("/api/cameras?view=screen").get_json()["data"]
+    cam = next(c for c in cameras if c["camera_id"] == camera_id)
+    assert cam["online"] is False and cam["frame_fresh"] is False
+    # 直传接口保留历史帧用于管理端抓拍，但离线响应头必须为 0，大屏前端不加载旧帧
+    frame = client.get(f"/api/cameras/{camera_id}/latest-frame")
+    assert frame.status_code == 200
+    assert frame.headers["X-Camera-Online"] == "0"
+    root = _Path(__file__).resolve().parents[2]
+    screen_js = (root / "app" / "static" / "screen.js").read_text(encoding="utf-8")
+    admin_js = (root / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    assert 'if (!cam.online || !cam.frame_url)' in screen_js
+    assert 'classList.remove("online", "has-last-frame")' in screen_js
+    assert 'if (!cam.online || !cam.frame_url)' in admin_js
+    assert 'classList.remove("online", "has-last-frame")' in admin_js
+    assert client.delete(f"/api/cameras/{camera_id}").status_code == 200
+
+
+def test_gitignore_allows_deploy_directory(tmp_path):
+    import shutil
+    import subprocess
+    root = Path(__file__).resolve().parents[2]
+    gitignore = (root / ".gitignore").read_text(encoding="utf-8")
+    assert "!/deploy/" in gitignore
+    git = shutil.which("git")
+    assert git, "未找到 git，无法校验 .gitignore"
+    # codeload 源码包目录不含 .git；此时在临时 git 仓库中按同一份 .gitignore 验证
+    probe = subprocess.run([git, "rev-parse", "--is-inside-work-tree"], cwd=str(root),
+                           capture_output=True, text=True, encoding="utf-8", errors="replace")
+    if probe.returncode == 0 and probe.stdout.strip() == "true":
+        check_root = root
+    else:
+        check_root = tmp_path
+        (check_root / ".gitignore").write_text(gitignore, encoding="utf-8")
+        (check_root / "deploy").mkdir()
+        (check_root / "deploy" / "new-service.conf").write_text("ok", encoding="utf-8")
+        init = subprocess.run([git, "init", "-q"], cwd=str(check_root),
+                              capture_output=True, text=True, encoding="utf-8", errors="replace")
+        assert init.returncode == 0, init.stderr
+    result = subprocess.run([git, "check-ignore", "-q", "deploy/new-service.conf"],
+                            cwd=str(check_root), capture_output=True, text=True,
+                            encoding="utf-8", errors="replace")
+    assert result.returncode == 1  # 1 表示未被忽略
+
+
+def test_screen_dashboard_readonly_batched_queries_and_stale_db_untouched(app, client, monkeypatch):
+    """大屏 GET 不写库（不改设备状态）且 SQL 查询合并为常量级。"""
+    import app as app_mod
+    monkeypatch.setattr(app_mod, "probe_camera", lambda url, timeout=0.8: False)
+    con = dbx.connect(app.config)
+    try:
+        con.execute("UPDATE sensor_node SET status=1, last_heartbeat='2000-01-01 00:00:00' "
+                    "WHERE farm_id=1")
+        con.commit()
+    finally:
+        con.close()
+    counts = {"sql": 0, "writes": 0}
+    orig_execute = dbx.Connection.execute
+    orig_insert = dbx.Connection.insert
+
+    def counting_execute(self, sql, params=()):
+        counts["sql"] += 1
+        if sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE", "REPLACE")):
+            counts["writes"] += 1
+        return orig_execute(self, sql, params)
+
+    def counting_insert(self, sql, params=()):
+        counts["sql"] += 1
+        counts["writes"] += 1
+        return orig_insert(self, sql, params)
+
+    monkeypatch.setattr(dbx.Connection, "execute", counting_execute)
+    monkeypatch.setattr(dbx.Connection, "insert", counting_insert)
+    body = client.get("/api/screen/dashboard?farm_id=1").get_json()
+    assert body["fresh"] is False
+    assert body["summary"]["online_devices"] == 0
+    assert body["device"]["status"] == "offline"
+    assert counts["writes"] == 0
+    assert counts["sql"] <= 12  # 优化前 40 条 SQL + 2 次 UPDATE
+    con = dbx.connect(app.config)
+    try:
+        status = con.execute("SELECT status FROM sensor_node WHERE node_sn='N-01'").fetchone()["status"]
+        assert status == 1  # GET 保持只读，不把数据库状态改掉
+    finally:
+        con.close()
+
+    counts["sql"] = counts["writes"] = 0
+    unified = client.get("/api/screen/dashboard").get_json()
+    assert unified["summary"]["online_devices"] == 0
+    assert counts["writes"] == 0
+    assert counts["sql"] <= 12
+
+
+def test_history_all_merged_into_two_queries(client, monkeypatch):
+    """history/all 由每指标 2 次查询合并为 1 次聚合 + 1 次窗口最新值查询。"""
+    login(client)
+    counts = {"sql": 0}
+    orig_execute = dbx.Connection.execute
+
+    def counting_execute(self, sql, params=()):
+        counts["sql"] += 1
+        return orig_execute(self, sql, params)
+
+    monkeypatch.setattr(dbx.Connection, "execute", counting_execute)
+    res = client.get("/api/farms/1/history/all?hours=24")
+    assert res.status_code == 200
+    data = res.get_json()["data"]
+    assert counts["sql"] <= 2  # 优化前 14×2=28 条 SQL
+    expected_metrics = set(app_mod_screen_metrics()) | {"rainfall_hourly"}
+    assert set(data["series"]) == expected_metrics
+    assert set(data["latest"]) == expected_metrics
+    assert all("points" in item for item in data["series"].values())
+
+
+def app_mod_screen_metrics():
+    import app as app_mod
+    return list(app_mod.SCREEN_METRICS.keys())
+
+
+def test_camera_status_map_concurrent_cached_and_failure_cooldown(app, client, monkeypatch):
+    """摄像头探测并发执行、结果缓存命中不再探测、失败进入冷却期，且 GET 不写库。"""
+    import threading
+    import time
+    import app as app_mod
+
+    con = dbx.connect(app.config)
+    try:
+        for i in range(6):
+            con.execute(
+                "INSERT INTO camera (farm_id, name, stream_url, resolution, status) "
+                "VALUES (1, ?, ?, 'TEST', 0)",
+                (f'并发探测测试{i}', f'http://10.60.0.{i + 1}:81/stream'))
+        con.execute(
+            "INSERT INTO camera (farm_id, name, stream_url, resolution, status) "
+            "VALUES (1, '失败冷却测试', 'http://fail-camera.local/stream', 'TEST', 0)")
+        con.commit()
+    finally:
+        con.close()
+    calls = []
+    lock = threading.Lock()
+
+    def fake_probe(url, timeout=0.8):
+        with lock:
+            calls.append(url)
+        time.sleep(0.05)
+        return "fail-camera" not in url
+
+    monkeypatch.setattr(app_mod, "probe_camera", fake_probe)
+    # 隔离 127.0.0.1:8101 直播状态探测：本机未启动该服务且端口丢包时会额外阻塞 1 秒，
+    # 与摄像头并发探测耗时无关。
+    monkeypatch.setattr(app_mod, "async_live_statuses", lambda: {})
+    counts = {"writes": 0}
+    orig_execute = dbx.Connection.execute
+
+    def counting_execute(self, sql, params=()):
+        if sql.lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE", "REPLACE")):
+            counts["writes"] += 1
+        return orig_execute(self, sql, params)
+
+    monkeypatch.setattr(dbx.Connection, "execute", counting_execute)
+
+    t0 = time.perf_counter()
+    first = client.get("/api/cameras?farm_id=1")
+    elapsed = time.perf_counter() - t0
+    assert first.status_code == 200
+    rows = first.get_json()["data"]
+    assert any(c["name"] == "并发探测测试0" and c["online"] is True for c in rows)
+    assert any(c["name"] == "失败冷却测试" and c["online"] is False for c in rows)
+    assert counts["writes"] == 0
+    probed_once = len(calls)
+    assert probed_once >= 7
+    # 并发探测：8 路并行，2 个批次约 100ms；串行至少 probed_once*50ms
+    assert elapsed < probed_once * 0.05 * 0.75
+
+    calls.clear()
+    second = client.get("/api/cameras?farm_id=1")
+    assert second.status_code == 200
+    assert calls == []  # 命中缓存/失败冷却，立即返回且不再探测
+
+    # 失败摄像头冷却期长于普通缓存 TTL：把普通缓存设为 0 后再次请求，失败设备仍不重复探测
+    app.config["CAMERA_PROBE_CACHE_SECONDS"] = 0.0
+    app.config["CAMERA_PROBE_COOLDOWN_SECONDS"] = 60.0
+    # 清掉普通成功摄像头缓存，仅保留失败摄像头冷却记录
+    cache = app.extensions["camera_probe_cache"]["entries"]
+    for cid in list(cache):
+        if cache[cid]["status"] == 1:
+            cache.pop(cid, None)
+    calls.clear()
+    third = client.get("/api/cameras?farm_id=1")
+    assert third.status_code == 200
+    assert not any("fail-camera" in url for url in calls)  # 失败摄像头处于冷却期
+    assert any("10.60.0." in url for url in calls)  # 成功探测缓存过期后重新探测

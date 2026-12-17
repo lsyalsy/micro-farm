@@ -10,6 +10,9 @@ const state = {
   cameraSecrets: {},
   previewCamera: null,
   timer: null,
+  historyData: null,
+  historyHours: 24,
+  allHistoryData: null,
 };
 
 const VIEW_META = {
@@ -150,7 +153,7 @@ function stopOneCameraFeed(img) {
     img.dataset.objectUrl = "";
   }
   img.removeAttribute("src");
-  img.closest(".cam-preview")?.classList.remove("online");
+  img.closest(".cam-preview")?.classList.remove("online", "has-last-frame");
 }
 
 function mountCamera(wrap, cam, key) {
@@ -159,7 +162,9 @@ function mountCamera(wrap, cam, key) {
   const hint = wrap.querySelector(".cam-offline small");
   if (hint) {
     hint.textContent = !cam?.configured ? "请在下方配置视频流地址"
-      : (cam?.source_type === "upload" ? "等待 ESP32 上传最新画面" : "等待摄像头画面");
+      : (cam?.source_type === "upload"
+        ? (cam?.online ? "等待 ESP32 上传最新画面" : "超过时限无新画面，已清空历史帧")
+        : "等待摄像头画面");
   }
   if (document.hidden || !wrap.isConnected) return;
   if (!cam || !cam.configured) {
@@ -169,9 +174,17 @@ function mountCamera(wrap, cam, key) {
   }
 
   if (cam.source_type === "upload" && !cam.live) {
+    // 离线或超过时限无新帧时清空旧画面，仅显示明确占位
+    if (!cam.online || !cam.frame_url) {
+      wrap.classList.remove("online", "has-last-frame");
+      stopOneCameraFeed(img);
+      img.dataset.mode = "upload";
+      const statusLabel = wrap.closest(".cam-tile")?.querySelector(".cam-label span");
+      if (statusLabel) statusLabel.textContent = "离线";
+      return;
+    }
     if (img.dataset.mode !== "upload") stopOneCameraFeed(img);
     img.dataset.mode = "upload";
-    // 定时 JPEG：保留上一帧；响应头里的在线状态决定是否显示离线遮罩。
     const generation = (Number(img.dataset.generation) || 0) + 1;
     img.dataset.generation = String(generation);
     if (img._frameAbort) img._frameAbort.abort();
@@ -183,7 +196,9 @@ function mountCamera(wrap, cam, key) {
     })
       .then((res) => {
         if (!res.ok) throw new Error("尚未收到画面");
-        cam.online = res.headers.get("X-Camera-Online") === "1";
+        const online = res.headers.get("X-Camera-Online") === "1";
+        cam.online = online;
+        if (!online) throw new Error("画面已过期");
         return res.blob();
       })
       .then((blob) => {
@@ -203,7 +218,8 @@ function mountCamera(wrap, cam, key) {
       .catch((err) => {
         if (err.name === "AbortError") return;
         if (!wrap.isConnected || Number(img.dataset.generation) !== generation) return;
-        wrap.classList.remove("online");
+        wrap.classList.remove("online", "has-last-frame");
+        stopOneCameraFeed(img);
       });
     return;
   }
@@ -275,8 +291,8 @@ async function snapshotCamera(cameraId) {
 function setupCanvas(canvas) {
   const scale = Math.max(window.devicePixelRatio || 1, 2);
   const rect = canvas.getBoundingClientRect();
-  const w = Math.max(rect.width, 240);
-  const h = Math.max(rect.height, 160);
+  const w = Math.max(rect.width, 160);
+  const h = Math.max(rect.height, 120);
   canvas.width = Math.round(w * scale);
   canvas.height = Math.round(h * scale);
   const ctx = canvas.getContext("2d");
@@ -665,8 +681,18 @@ async function loadHistory() {
   $("chartTitle").textContent = `${selected}趋势`;
   const last = (d.points || []).slice(-1)[0];
   $("chartHint").textContent = last ? `最近更新 ${last.ts}` : "暂无数据";
+  state.historyData = d;
+  state.historyHours = hours;
+  state.allHistoryData = all;
   drawHistoryChart($("historyChart"), d.points || [], hours, $("chartType").value);
   renderAllCharts(all);
+}
+
+function redrawHistoryCharts() {
+  if (state.view !== "data" || !state.historyData) return;
+  const canvas = $("historyChart");
+  if (canvas) drawHistoryChart(canvas, state.historyData.points || [], state.historyHours, $("chartType").value);
+  if (state.allHistoryData) renderAllCharts(state.allHistoryData);
 }
 
 /* ------------------------------ 设备 ------------------------------ */
@@ -1229,6 +1255,20 @@ async function init() {
     }
   });
   window.addEventListener("pagehide", () => stopCameraFeeds());
+  window.addEventListener("resize", () => {
+    clearTimeout(window.__resizeTimer);
+    window.__resizeTimer = setTimeout(redrawHistoryCharts, 160);
+  });
+  if (window.ResizeObserver) {
+    const main = document.querySelector(".console-main");
+    if (main) {
+      const ro = new ResizeObserver(() => {
+        clearTimeout(window.__chartResizeTimer);
+        window.__chartResizeTimer = setTimeout(redrawHistoryCharts, 160);
+      });
+      ro.observe(main);
+    }
+  }
 }
 
 init().catch((err) => {

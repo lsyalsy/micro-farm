@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>micro-farm · 农园摄像头 HLS 观看</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; align-items: center; justify-content: center;
+         background: #0e1714; color: #dcebe4; font: 14px/1.5 -apple-system, "Segoe UI", "Microsoft YaHei", sans-serif; padding: 16px; }
+  .wrap { width: min(960px, 100%); }
+  h1 { font-size: 16px; font-weight: 600; margin: 0 0 10px; display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  h1 span { color: #7fa998; font-weight: 400; font-size: 12px; word-break: break-all; }
+  .stage { position: relative; background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 4 / 3; border: 1px solid #21352d; }
+  video { width: 100%; height: 100%; object-fit: contain; background: #000; display: block; }
+  .overlay { position: absolute; left: 12px; top: 12px; display: flex; align-items: center; gap: 8px;
+             background: rgba(6, 16, 12, .72); border: 1px solid rgba(120, 200, 170, .25); padding: 4px 10px; border-radius: 999px; font-size: 12px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #c0392b; }
+  .dot.ok { background: #2ecc71; box-shadow: 0 0 8px #2ecc71; }
+  .bar { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin-top: 10px; color: #86a99a; font-size: 12px; }
+  .bar code { color: #b9d8cb; background: #15231e; padding: 2px 6px; border-radius: 4px; }
+  #status { color: #b9d8cb; }
+  #status.err { color: #ff8a7a; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <h1>微农园摄像头 · HLS 播放<small></small><span id="src"></span></h1>
+  <div class="stage">
+    <video id="video" muted autoplay playsinline controls></video>
+    <div class="overlay"><i class="dot" id="dot"></i><span id="status">初始化…</span></div>
+  </div>
+  <div class="bar">
+    <span id="stats">分辩率 -- · 帧 -- · 缓冲 --</span>
+    <span>地址：<code id="url"></code>（可用 <code>?src=</code> 覆盖）</span>
+  </div>
+</div>
+<script src="vendor/hls.min.js"></script>
+<script>
+(function () {
+  const params = new URLSearchParams(location.search);
+  const src = params.get("src") || "http://8.210.39.250:8888/cam/cam1/index.m3u8";
+  const video = document.getElementById("video");
+  const statusEl = document.getElementById("status");
+  const dot = document.getElementById("dot");
+  const statsEl = document.getElementById("stats");
+  const urlEl = document.getElementById("url");
+  const srcEl = document.getElementById("src");
+  urlEl.textContent = src;
+  srcEl.textContent = src;
+  document.body.dataset.state = "init";
+  let hls = null;
+  let retryTimer = null;
+  let retryCount = 0;
+
+  function setStatus(text, cls) {
+    statusEl.textContent = text;
+    statusEl.className = cls || "";
+    dot.className = "dot" + (cls === "ok" ? " ok" : "");
+  }
+  function scheduleRetry(reason) {
+    setStatus("连接中断，2 秒后重连… " + reason, "err");
+    document.body.dataset.state = "retrying";
+    if (retryTimer) return;
+    retryTimer = setTimeout(function () {
+      retryTimer = null;
+      retryCount += 1;
+      attach();
+    }, 2000);
+  }
+  function attach() {
+    if (hls) { try { hls.destroy(); } catch (e) {} hls = null; }
+    setStatus("正在连接 " + src + " …");
+    if (video.canPlayType("application/vnd.apple.mpegurl")) {
+      // Safari 原生 HLS
+      video.src = src;
+      video.play().catch(function () {});
+      setStatus("使用原生 HLS 播放", "ok");
+      document.body.dataset.state = "playing";
+      return;
+    }
+    if (!window.Hls || !window.Hls.isSupported()) {
+      setStatus("当前浏览器不支持 HLS（缺少 hls.js）", "err");
+      document.body.dataset.state = "error";
+      return;
+    }
+    hls = new Hls({
+      lowLatencyMode: false,
+      liveSyncDurationCount: 2,
+      manifestLoadingTimeOut: 8000,
+      manifestLoadingMaxRetry: 2,
+      levelLoadingTimeOut: 8000,
+      fragLoadingTimeOut: 10000,
+    });
+    hls.loadSource(src);
+    hls.attachMedia(video);
+    hls.on(Hls.Events.MANIFEST_PARSED, function () {
+      retryCount = 0;
+      video.play().catch(function () {});
+    });
+    hls.on(Hls.Events.ERROR, function (_evt, data) {
+      if (!data || !data.fatal) return;
+      if (data.type === Hls.ErrorTypes.MEDIA_ERROR) {
+        setStatus("媒体错误，尝试恢复…", "err");
+        try { hls.recoverMediaError(); } catch (e) { scheduleRetry("media"); }
+      } else {
+        scheduleRetry(data.details || data.type || "fatal");
+      }
+    });
+  }
+
+  video.addEventListener("playing", function () {
+    setStatus("播放中" + (retryCount ? "（已重连 " + retryCount + " 次）" : ""), "ok");
+    document.body.dataset.state = "playing";
+  });
+  video.addEventListener("waiting", function () {
+    if (document.body.dataset.state === "playing") setStatus("缓冲中…");
+  });
+
+  setInterval(function () {
+    if (!video.videoWidth) return;
+    let ahead = 0;
+    try {
+      if (video.buffered.length) ahead = Math.max(0, video.buffered.end(video.buffered.length - 1) - video.currentTime);
+    } catch (e) {}
+    statsEl.textContent = "分辨率 " + video.videoWidth + "×" + video.videoHeight +
+      " · 已播放 " + video.currentTime.toFixed(1) + "s · 缓冲 " + ahead.toFixed(1) + "s";
+    document.body.dataset.playingTime = video.currentTime.toFixed(2);
+    document.body.dataset.resolution = video.videoWidth + "x" + video.videoHeight;
+  }, 500);
+
+  attach();
+})();
+</script>
+</body>
+</html>

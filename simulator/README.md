@@ -9,9 +9,21 @@ simulator/
 ├── 1-启动模拟器与本地视频.bat   # 启动控制面板(8300) + 本地视频摄像头服务(8200)
 ├── 2-启动frp隧道.bat            # 启动 frpc，把 8200/8201/8202/8203/8100 映射到云端
 ├── 3-启动真实摄像头中转.bat     # 启动真实 ESP32 摄像头中转(本机 8100)
-├── computer_simulator.py        # 模拟节点 + 本地控制面板 + 本地视频服务
+├── computer_simulator.py        # 配置驱动模拟器入口 + 本地控制面板 + 本地视频服务
+├── config.yaml                  # 拓扑/周期/量程/噪声/物理模型/本地规则配置
+├── sim_clock.py                 # 虚拟时钟（暂停/倍速/推进）
+├── sim_config.py                # YAML 配置加载与规范化
+├── sim_physics.py               # 物理模型（土壤湿度/日周期温度/光照等）
+├── sim_faults.py                # 故障注入与到期恢复
+├── sim_scenarios.py             # 场景脚本加载与时间轴回放
+├── sim_transport.py             # HTTP/MQTT 传输适配器接口
+├── sim_links.py                 # 多协议链路适配器、统一事件模型、设备注册表与指标
+├── sim_engine.py                # 模拟器核心引擎（双角色/队列/缓存/本地规则）
+├── config_mixed.yaml            # 混合协议节点示例（WiFi/ZigBee/LoRa/RS485）
+├── setup_mixed_devices.py       # 幂等注册混合示例节点到后端
+├── scenarios/                   # 场景脚本 YAML（含 mixed_protocol_demo）
 ├── camera_service.py            # 统一摄像头协议(/stream、/capture)
-├── simulator_panel.html         # 本地控制面板页面
+├── simulator_panel.html         # 本地控制面板页面（含故障/场景/队列控制面）
 └── frp/
     ├── frpc.toml.example        # frpc 配置模板（只提交模板，真实配置不入库）
     └── frpc.toml                # 本地使用：从模板复制并填写服务器地址与 token（不入库）
@@ -22,6 +34,7 @@ simulator/
 ## 运行环境
 
 - 项目统一使用 Conda 环境 `microfarm_env`（Python 3.14.6）
+- 依赖见 `app/requirements.txt`（含 `PyYAML`、`aiohttp`、`opencv-python-headless`）
 - 本地视频解码依赖 `opencv-python-headless`：
 
 ```powershell
@@ -41,6 +54,63 @@ simulator/
      ```
 2. 需要云端大屏显示本地视频时，双击 **`2-启动frp隧道.bat`**：先按 `frp/frpc.toml.example` 复制生成 `frp/frpc.toml`，填入服务器地址与 token，并把 `frpc.exe` 放到 `frp/` 目录；看到 `start proxy success` 即连通。
 3. 接入真实 ESP32-S3 摄像头时，双击 **`3-启动真实摄像头中转.bat`**，输入摄像头 IP（默认 `192.168.43.10`），本机启动 `127.0.0.1:8100` 中转服务。
+
+## 配置驱动与双角色
+
+模拟器唯一实现在 `simulator/`，拓扑与物理参数全部来自 `config.yaml`，新增农场/网关/节点/传感器只需改 YAML，无需改代码：
+
+- **拓扑**：`farm`、`gateway`（含 `local_rules` 本地规则）、`nodes[].sensors[]`、量程 `range`、`physics` 模型与 `noise_std`
+- **采样周期**：`sampling.telemetry_interval / heartbeat_interval / command_interval`
+- **可复现**：`clock.seed` 固定随机种子，`clock.speed` 虚拟时钟倍速，`clock.start_time` 可固定起始时间
+- **物理模型**：`soil_moisture`（灌溉上升、蒸发下降）、`diurnal`（日周期温度）、`light`（与时间联动的光照）、`sine`、`random_walk`、`constant`
+- **故障注入**：`node_offline`、`report_delay`、`packet_loss`、`duplicate_message`、`value_spike`、`clock_drift`、`gateway_offline`，均支持 `duration` 到期自动恢复
+- **场景脚本**：`scenarios/*.yaml` 按虚拟时间轴编排事件，例：`moisture_drop_gateway_recovery`（湿度下降 → 断网 → 本地规则开阀 → 恢复补传）
+- **双角色**：`role: gateway` 聚合多节点、断网本地缓存并补传、运行本地规则；`role: device`（`--node N-02`）单节点直连后端
+- **传输层**：`sim_transport.py` 提供 `TransportAdapter` 接口与 `HTTP` / `MQTT` 适配器
+
+示例：
+
+```powershell
+# gateway 模式，10 倍虚拟时钟，自动回放场景
+python computer_simulator.py --url http://127.0.0.1:5001 --speed 10 --scenario moisture_drop_gateway_recovery
+# device 模式，单节点直连
+python computer_simulator.py --url http://127.0.0.1:5001 --role device --node N-02
+# 单轮联调
+python computer_simulator.py --url http://127.0.0.1:5001 --once
+```
+
+## 多协议节点接入与网关协议适配层
+
+节点通信方式通过 `link.type` 配置，默认 `wifi-http`，保持旧配置兼容：
+
+| 链路 | 实现特征 | 关键配置 |
+|---|---|---|
+| `wifi-http` | 直连网关，零延迟 | `delay_ms`、`rssi_dbm`、`snr_db` |
+| `zigbee` | UDP/TCP 多跳、50–200ms 延迟、休眠集中上报、偶发重路由与短时断链 | `carrier`、`hops`、`route`、`reroute_probability/every`、`outage_*`、`sleep_interval_sec` |
+| `lora` | UDP 承载、单包 ≤51 字节分片重组、200ms–2s 延迟、5%–15% 丢包、可配 RSSI/SNR | `loss_rate`、`max_retries`、`min/max_delay_ms`、`rssi_dbm`、`snr_db` |
+| `rs485` | PTY 伪串口 + `AA55 + addr/type/msg_id/长度 + payload + CRC16` 自定义帧 | `addr`、`baud`、`corrupt_rate` |
+
+- 每种链路对应一个协议 adapter，统一输出事件模型 `LinkEvent(node_sn, ts, seq, msg_id, msg_type, payload, link_type, link_quality)`。
+- 网关协议适配层维护设备注册表、协议/节点级指标：`messages_sent/delivered/lost`、`packets_sent/lost`、`loss_rate`、`rtt_avg_ms`、`retransmissions`、`reroutes`、`outages`、`sleep_buffered`、`crc_errors` 等。
+- 统一事件进入现有网关幂等队列（按 `msg_id` 去重）、断网本地缓存补传与本地规则；`GET /api/state` 返回 `protocol_metrics`、`device_registry`，另有 `GET /api/protocols`、`GET /api/registry`。
+- 混合节点示例见 `config_mixed.yaml`（WiFi/ZigBee/LoRa/RS485 各 2 个节点），演示场景 `scenarios/mixed_protocol_demo.yaml`；首次联调可执行 `python setup_mixed_devices.py --url http://127.0.0.1:5001` 幂等注册新增节点。
+
+```powershell
+python computer_simulator.py --config config_mixed.yaml --scenario mixed_protocol_demo --speed 10
+```
+
+## 控制面 HTTP API（默认 8300）
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/state` | 完整状态：传感器/执行器/虚拟时钟/队列/缓存/重连次数/故障/本地规则/最近报文/场景/协议指标/设备注册表 |
+| GET | `/api/protocols`、`/api/registry` | 多协议链路指标与网关设备注册表 |
+| POST | `/api/control/{start,pause,resume,stop}` | 启停模拟器 |
+| POST | `/api/params` | 调参：`speed`、`interval`、`heartbeat_interval`、`command_interval`、`seed`、`sensor_params` |
+| POST | `/api/faults/inject` | 注入故障：`{type, target, duration, params}` |
+| POST | `/api/faults/clear` | 清除故障（`all: true` 或按 `type`/`fault_id`） |
+| GET / POST | `/api/faults`、`/api/scenarios`、`/api/scenario/start`、`/api/scenario/stop` | 查询故障/场景与一键回放 |
+| POST | `/api/sensor` / `/api/actuator` / `/api/report-now` / `/api/reset` | 兼容旧面板的控制接口 |
 
 ## 控制面板功能
 

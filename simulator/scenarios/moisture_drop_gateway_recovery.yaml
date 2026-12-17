@@ -1,0 +1,33 @@
+# 一键回放示例：湿度下降 -> 断网 -> 本地规则开阀 -> 恢复补传
+name: moisture_drop_gateway_recovery
+description: 土壤湿度跌破 35% 触发网关本地规则开阀；期间网关断网并本地缓存，网络恢复后自动补传缓存报文。
+speed: 10
+duration: 60
+events:
+  - at: 0
+    type: set_model_state
+    sensor_code: S-02
+    value: 45
+    note: 初始土壤湿度 45%
+  - at: 2
+    type: set_model_state
+    sensor_code: S-02
+    value: 33
+    note: 土壤湿度下降至 33%（低于本地规则阈值 35%）
+  - at: 3
+    type: fault_inject
+    fault_type: gateway_offline
+    duration: 25
+    note: 网关断网 25 秒，期间遥测只进入本地缓存
+  - at: 6
+    type: note
+    message: 断网期间本地规则应已自动打开灌溉阀，湿度开始回升
+  - at: 28
+    type: note
+    message: 网络恢复，缓存报文开始按原始时间戳补传
+  - at: 40
+    type: report_now
+    note: 触发一轮补传后上报
+  - at: 60
+    type: note
+    message: 场景回放结束：湿度回升、缓存清空、补传完成

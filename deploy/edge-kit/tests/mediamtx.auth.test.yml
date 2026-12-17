@@ -1,0 +1,52 @@
+# 仅用于本地自动化测试的 MediaMTX 鉴权配置（与香港服务器现网配置无关，请勿用于生产）
+# 模拟现网约束：推流必须使用 edge-publisher + 密码，且路径规则限制为 cam/<摄像头名>；
+# HLS/RTSP 读取匿名开放。测试密码为虚构值，仅用于验证脚本拼接与 URL 编码。
+logLevel: info
+logDestinations: [stdout]
+
+api: false
+metrics: false
+pprof: false
+playback: false
+rtmp: false
+webrtc: false
+srt: false
+moq: false
+
+rtsp: true
+rtspTransports: [tcp]
+rtspEncryption: "no"
+rtspAddress: :8554
+
+hls: true
+hlsAddress: :8888
+hlsEncryption: false
+hlsAllowOrigins: ["*"]
+hlsAlwaysRemux: true
+hlsVariant: mpegts
+hlsSegmentCount: 5
+hlsSegmentDuration: 1s
+hlsPartDuration: 200ms
+hlsSegmentMaxSize: 50M
+hlsDirectory: ""
+hlsMuxerCloseAfter: 60s
+
+authMethod: internal
+authInternalUsers:
+  # 匿名只读：HLS/RTSP 观看不需要推流凭据
+  - user: any
+    pass:
+    ips: []
+    permissions:
+      - action: read
+      - action: playback
+  # 推流账号（测试用）：仅允许发布到 cam/<名称> 路径
+  - user: edge-publisher
+    pass: "Test-Pass@#&=!2026"
+    ips: []
+    permissions:
+      - action: publish
+        path: ~^cam/[A-Za-z0-9_-]+$
+
+paths:
+  all_others:

@@ -2,32 +2,40 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>微农云智 · 登录</title>
   <link rel="icon" type="image/svg+xml" href="{{ static_url('favicon.svg') }}">
+  <link rel="stylesheet" href="{{ static_url('vendor/bootstrap/bootstrap.min.css') }}">
   <link rel="stylesheet" href="{{ static_url('style.css') }}">
 </head>
 <body class="login-body">
-  <div class="login-card">
-    <div class="login-brand">
-      <div class="brand-mark">MF</div>
-      <div>
-        <h1>微农云智</h1>
-        <p>微农园智慧农业管理平台</p>
+  <main class="container-fluid">
+    <div class="row justify-content-center align-items-center mx-auto">
+      <div class="col-12 col-sm-10 col-md-8 col-lg-6 col-xl-4">
+        <div class="login-card mx-auto">
+          <div class="login-brand">
+            <div class="brand-mark">MF</div>
+            <div>
+              <h1>微农云智</h1>
+              <p>微农园智慧农业管理平台</p>
+            </div>
+          </div>
+          <form id="loginForm" class="login-form">
+            <label>账号
+              <input id="username" class="form-control" name="username" autocomplete="username" placeholder="请输入账号" required>
+            </label>
+            <label>密码
+              <input id="password" class="form-control" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required>
+            </label>
+            <button type="submit" id="loginBtn" class="primary-btn btn btn-primary w-100">登 录</button>
+            <p id="loginMsg" class="form-msg" role="alert"></p>
+          </form>
+          <p class="login-back"><a href="/">返回环境监测大屏</a></p>
+        </div>
       </div>
     </div>
-    <form id="loginForm" class="login-form">
-      <label>账号
-        <input id="username" name="username" autocomplete="username" placeholder="请输入账号" required>
-      </label>
-      <label>密码
-        <input id="password" name="password" type="password" autocomplete="current-password" placeholder="请输入密码" required>
-      </label>
-      <button type="submit" id="loginBtn" class="primary-btn">登 录</button>
-      <p id="loginMsg" class="form-msg"></p>
-    </form>
-    <p class="login-back"><a href="/">返回环境监测大屏</a></p>
-  </div>
+  </main>
+  <script src="{{ static_url('vendor/bootstrap/bootstrap.bundle.min.js') }}"></script>
   <script>
     const form = document.getElementById('loginForm');
     const msg = document.getElementById('loginMsg');

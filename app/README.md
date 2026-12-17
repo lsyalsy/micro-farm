@@ -105,6 +105,15 @@ $env:DB_BACKEND="sqlite"
 2. 在模拟器面板（`http://127.0.0.1:8300`）“本地视频源”区域拖拽上传视频，上传后自动解码为按时间轴排列的 JPEG 数据包并按时间轴循环输出；
 3. 平台 `Computer微农园` 下 4 路摄像头地址已配置为 `http://127.0.0.1:8200/stream?c=1..4`，通过 frp 隧道映射后即可在云端大屏查看。
 
+### 3.3 HLS 播放地址（香港服务器）
+
+HLS 播放路径统一按摄像头路径 `cam/cam1` 核对：
+
+- 播放列表：`http://8.210.39.250:8888/cam/cam1/index.m3u8`（若使用 nginx 80 端口同源反代则为 `http://8.210.39.250/cam/cam1/index.m3u8`，详见 `deploy/edge-kit/server/HLS_SCREEN.md`）
+- 页面预览：`http://8.210.39.250:8888/cam/cam1/`
+
+> 若通过 `farm_id` 或摄像头配置变更推流路径，请保持 `cam/cam1` 这一路径一致，避免文档与播放器地址不一致。
+
 ## 4. 目录结构
 
 ```text
@@ -126,11 +135,10 @@ app/
 │   ├── camera-offline.jpg
 │   └── video1.svg ~ video4.svg
 ├── tests/
-│   └── test_app.py      # 40 个 pytest 用例（支持临时 SQLite / SQL Server 测试库）
+│   ├── test_app.py       # 后端接口与功能 pytest 用例（临时 SQLite，不连接 SQL Server）
+│   ├── test_simulator.py # 模拟器配置/物理模型/故障注入/场景/双角色/传输测试
+│   └── test_protocols.py # LoRa/ZigBee/RS485/WiFi 链路适配器与混合场景测试
 ├── tools/
-│   ├── computer_simulator.py   # 电脑端模拟节点 + 本地控制面板
-│   ├── camera_service.py       # 统一摄像头服务（本地视频 / ESP32 中转）
-│   ├── simulator_panel.html    # 本地控制面板页面
 │   ├── setup_groups.py         # 双微农园分组初始化脚本
 │   └── frp/                    # frps 模板与 systemd 单元模板
 ├── deploy/
@@ -140,7 +148,7 @@ app/
 └── README.md
 ```
 
-仓库根目录 `hardware/` 存放 ESP32-S3 传感器节点与摄像头节点固件，`simulator/` 存放可直接双击运行的电脑端本地模拟软件，详见对应目录的 README。
+仓库根目录 `hardware/` 存放 ESP32-S3 传感器节点与摄像头节点固件；模拟器唯一实现在 `simulator/`（配置 `config.yaml`、场景 `scenarios/*.yaml`、控制面板与统一摄像头服务），详见对应目录的 README。原先 `app/tools/` 下的模拟器重复文件已删除。
 
 ## 5. 运行测试
 
@@ -149,7 +157,7 @@ cd app
 & "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pytest -q tests
 ```
 
-测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 47 条用例，覆盖登录锁定、会话、RBAC、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入等场景。
+测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 96 条用例（后端 64 条 + 模拟器 16 条 + 多协议链路 11 条 + UI/部署 5 条；Windows 上 93 通过、3 个 Unix PTY 用例跳过），覆盖登录锁定、会话、RBAC、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
 
 ## 6. 主要接口
 
