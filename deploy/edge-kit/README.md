@@ -47,6 +47,11 @@ edge-kit/
 │   ├── push_camera.sh            # FFmpeg 拉 MJPEG → H.264 → 鉴权推 RTSP，断流自动重连
 │   ├── video.env.example         # 可配参数模板（含 PUBLISH_USER/PUBLISH_PASS/STREAM_PATH）
 │   └── .gitignore                # 忽略本地 video.env（内含凭据，禁止提交）
+├── systemd/
+│   ├── microfarm-gateway.service      # 边缘网关 systemd 单元模板
+│   ├── microfarm-pushcamera.service   # 摄像头推流 systemd 单元模板（EnvironmentFile 读 video.env）
+│   ├── install_services.sh            # 渲染占位符、设置权限、enable --now
+│   └── uninstall_services.sh          # 停用、移除 unit（--purge 可清理数据）
 ├── server/
 │   ├── install_mediamtx.sh       # 全新服务器安装模板（现网已部署并启用鉴权，请勿在现网重跑覆盖配置）
 │   ├── mediamtx.yml              # 初始参考配置（现网配置已启用鉴权，以服务器实际配置为准）
@@ -122,6 +127,76 @@ edge-kit/
 - Windows 端 `camera_service` 默认解码帧率是 5 fps；要得到真正的 8 fps，启动模拟器时追加 `--video-fps 8`（见启动顺序）。即使源为 5 fps，输出仍按 8 fps 封装（重复帧），大屏和带宽表现一致。
 
 ---
+
+## Ubuntu VM systemd 托管（可选，推荐演示时使用）
+
+`systemd/` 提供 `microfarm-gateway.service` 与 `microfarm-pushcamera.service` 模板：绝对路径、普通用户运行、`After=network-online.target`、`Restart=on-failure`、`RestartSec=3`，推流服务通过 `EnvironmentFile` 读取 `video/video.env`。
+
+### 安装与启用
+
+```bash
+cd ~/edge-kit
+# 参数：套件目录（绝对路径，可省略） 运行用户（普通用户，不允许 root）
+sudo ./systemd/install_services.sh "$(pwd)" edge
+# 可选指定 Python 解释器：
+# sudo PYTHON_BIN=/usr/bin/python3 ./systemd/install_services.sh "$(pwd)" edge
+```
+
+脚本会自动：
+
+1. 若 `video/video.env` 不存在，从 `video/video.env.example` 复制一份；无论是否新建都执行 `chmod 600 video/video.env`（并归属运行用户）；
+2. 将 unit 模板中的 `@KIT_DIR@`、`@RUN_USER@`、`@RUN_GROUP@`、`@PYTHON_BIN@` 替换为绝对路径/用户；
+3. 写入 `/etc/systemd/system/`，执行 `systemctl daemon-reload` 与 `systemctl enable --now microfarm-gateway.service microfarm-pushcamera.service`。
+
+> 首次安装后请编辑 `video/video.env` 填入 `WIN_HOST` 与 `PUBLISH_PASS`（来自服务器 `/etc/mediamtx/credentials.env`），随后 `sudo systemctl restart microfarm-pushcamera`。凭证仍只保存在 VM 本地，文件权限 600。
+
+### 启停、状态与日志
+
+```bash
+systemctl status microfarm-gateway microfarm-pushcamera
+sudo systemctl restart microfarm-gateway microfarm-pushcamera
+sudo systemctl stop microfarm-gateway microfarm-pushcamera
+sudo systemctl start microfarm-gateway microfarm-pushcamera
+
+journalctl -u microfarm-gateway -f -n 100
+journalctl -u microfarm-pushcamera -f -n 100
+journalctl -u microfarm-gateway -u microfarm-pushcamera --since "10 minutes ago"
+```
+
+### 手机热点晚就绪 / 网络切换处理
+
+VM 开机时手机热点可能尚未开启，`network-online.target` 可能先完成或携带旧路由。两个 unit 已配置 `StartLimitIntervalSec=0`、`Restart=on-failure`、`RestartSec=3`，网络恢复后服务会自动重试；同时脚本自身也有重连逻辑（网关出站重试、FFmpeg 断流重连）。如热点是后来才连上，建议按下面步骤确认并触发一次重连：
+
+```bash
+systemctl is-active network-online.target
+ip route get 8.210.39.250            # 确认默认路由已走热点网卡
+sudo systemctl restart microfarm-gateway microfarm-pushcamera
+```
+
+若使用 NetworkManager 且希望开机严格等待热点连接完成，可执行 `sudo systemctl enable NetworkManager-wait-online.service`；使用 systemd-networkd 时同理启用 `systemd-networkd-wait-online.service`。Windows 侧热点 IP 变化后，记得同步更新 `video/video.env` 的 `WIN_HOST` 并重启 `microfarm-pushcamera`。
+
+### 调试时可继续前台手动跑
+
+调试阶段/排错时不需要卸载 systemd 服务，先停掉托管进程再前台手动运行即可：
+
+```bash
+sudo systemctl stop microfarm-gateway microfarm-pushcamera
+~/edge-kit/gateway/run_gateway.sh                 # 前台观察网关日志
+~/edge-kit/video/push_camera.sh                   # 前台观察 FFmpeg 重连日志
+# 调试结束后恢复 systemd 托管：
+sudo systemctl start microfarm-gateway microfarm-pushcamera
+```
+
+### 卸载
+
+```bash
+sudo ./systemd/uninstall_services.sh              # 停用并移除两个 unit（保留 video.env/队列数据）
+sudo ./systemd/uninstall_services.sh --purge      # 同时清理 video/video.env 与 gateway/data
+```
+
+### 沙箱校验说明
+
+本仓库在沙箱中使用 `systemd-analyze verify` 对渲染后的 unit 做静态校验；真实 Ubuntu VM 上首次安装后仍建议执行 `systemctl status` 与 `journalctl -u ... -f` 确认服务实际拉起。
 
 ## 三端启动顺序
 
