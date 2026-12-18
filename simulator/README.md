@@ -10,6 +10,7 @@ simulator/
 ├── 2-启动frp隧道.bat            # 启动 frpc，把 8200/8201/8202/8203/8100 映射到云端
 ├── 3-启动真实摄像头中转.bat     # 启动真实 ESP32 摄像头中转(本机 8100)
 ├── computer_simulator.py        # 配置驱动模拟器入口 + 本地控制面板 + 本地视频服务
+├── preflight.py                 # 本地一键自检（逐项 PASS/FAIL 与失败下一步）
 ├── config.yaml                  # 拓扑/周期/量程/噪声/物理模型/本地规则配置
 ├── sim_clock.py                 # 虚拟时钟（暂停/倍速/推进）
 ├── sim_config.py                # YAML 配置加载与规范化
@@ -45,6 +46,13 @@ simulator/
 
 ## 快速启动
 
+0. **先跑一键自检**（推荐；逐项 `PASS/FAIL` 中文输出，失败项会给出下一步）：
+   ```powershell
+   python simulator/preflight.py
+   # 或等价入口
+   python simulator/computer_simulator.py --self-test
+   ```
+   覆盖 Python/依赖、配置加载、面板/视频端口、后端连通、摄像头服务、边缘网关连通，以及 `wifi-http / lora / zigbee / rs485` 四种协议适配器最小收发。常用参数：`--config`、`--url`、`--panel-port`、`--video-port`、`--gateway-url`、`--gateway-token`，也可用 `--skip-backend / --skip-camera / --skip-gateway / --skip-protocols` 跳过未部署项。
 1. 双击 **`1-启动模拟器与本地视频.bat`**
    - 控制面板：<http://127.0.0.1:8300>
    - 本地视频摄像头服务：<http://127.0.0.1:8200>（`/stream` 与 `/capture`）
@@ -135,6 +143,7 @@ python computer_simulator.py --config config_mixed.yaml --scenario mixed_protoco
 
 ## 常见问题
 
+- **启动/联调异常**：先运行 `python simulator/preflight.py`，按失败项的“下一步”处理；Windows 上 RS485 会自动从 PTY 回退到内存串口，属正常降级
 - **面板打不开**：确认 `1-启动模拟器与本地视频.bat` 的黑窗口仍在运行；检查 8300 端口是否被占用
 - **视频解码失败**：确认已安装 `opencv-python-headless`，且上传的是支持的视频格式
 - **云端看不到画面**：先确认本机 `http://127.0.0.1:8200/health` 正常，再检查 `frpc` 是否显示 `start proxy success`，以及云端大屏地址是否为 `http://8.210.39.250`

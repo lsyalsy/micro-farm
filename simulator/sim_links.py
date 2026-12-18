@@ -42,6 +42,17 @@ RS485_HEADER_SIZE = struct.calcsize(RS485_HEADER_FMT)
 RS485_MAX_PAYLOAD = 4096
 RS485_CRC_INIT = 0xFFFF
 RS485_CRC_POLY = 0x1021
+RS485_MAX_BUFFER_BYTES = (2 + RS485_HEADER_SIZE + RS485_MAX_PAYLOAD + 2) * 2
+TCP_MAX_FRAME_BYTES = 1 * 1024 * 1024
+TCP_MAX_BUFFER_BYTES = 2 * 1024 * 1024
+LORA_MAX_REASSEMBLY_ENTRIES = 1024
+LORA_MAX_REASSEMBLY_BYTES = 512 * 1024
+LORA_MAX_PENDING = 2048
+ZIGBEE_MAX_PENDING = 2048
+RS485_MAX_PENDING = 2048
+ZIGBEE_MAX_SLEEP_BUFFER = 500
+LINKS_MAX_SCHEDULED = 20000
+MAX_NOTICES = 500
 
 
 # ---------------------------------------------------------------- 统一事件模型
@@ -279,6 +290,7 @@ class TcpCarrier(BaseCarrier):
         self.sent_frames = 0
         self.sent_bytes_max = 0
         self.recv_frames = 0
+        self.invalid_frames = 0
 
     def _ensure_conn(self) -> None:
         if self.conn is not None:
@@ -306,13 +318,34 @@ class TcpCarrier(BaseCarrier):
             except (BlockingIOError, OSError):
                 break
             if not chunk:
+                if self.conn is not None:
+                    try:
+                        self.conn.close()
+                    except OSError:
+                        pass
+                    self.conn = None
                 break
             chunks.append(chunk)
         if chunks:
             self.buf.extend(b"".join(chunks))
+        if len(self.buf) > TCP_MAX_BUFFER_BYTES:
+            self.invalid_frames += 1
+            self.buf.clear()
+            return []
         frames = []
         while len(self.buf) >= 4:
             length = struct.unpack("!I", self.buf[:4])[0]
+            if length > TCP_MAX_FRAME_BYTES:
+                # 长度前缀非法/超限：丢弃缓冲并断开当前连接，避免内存被畸形帧拖垮
+                self.invalid_frames += 1
+                self.buf.clear()
+                if self.conn is not None:
+                    try:
+                        self.conn.close()
+                    except OSError:
+                        pass
+                    self.conn = None
+                break
             if len(self.buf) < 4 + length:
                 break
             frame = bytes(self.buf[4:4 + length])
@@ -324,7 +357,7 @@ class TcpCarrier(BaseCarrier):
     def info(self) -> dict:
         return {"type": self.name, "host": self.host, "port": self.port,
                 "sent_frames": self.sent_frames, "sent_bytes_max": self.sent_bytes_max,
-                "recv_frames": self.recv_frames}
+                "recv_frames": self.recv_frames, "invalid_frames": self.invalid_frames}
 
     def close(self) -> None:
         for sock in (self.conn, self.client, self.server):
@@ -341,7 +374,7 @@ class PtyCarrier(BaseCarrier):
     name = "pty"
 
     def __init__(self):
-        if pty is None:
+        if pty is None or tty is None:
             raise OSError("PTY/RS485 载波仅支持 Linux/macOS；Windows 请使用 UDP/TCP 链路")
         self.master_fd, self.slave_fd = pty.openpty()
         try:
@@ -400,30 +433,41 @@ def encode_lora_fragments(payload: bytes, node_idx: int, msg_id: int,
                           max_packet_bytes: int = LORA_MAX_PACKET_BYTES,
                           attempt: int = 0) -> list[bytes]:
     """按 ≤51 字节单包限制分片；头部 10 字节 + 数据块。"""
-    max_packet_bytes = int(max_packet_bytes)
+    try:
+        max_packet_bytes = int(max_packet_bytes)
+        node_idx = int(node_idx)
+        msg_id = int(msg_id)
+        attempt = int(attempt)
+    except (TypeError, ValueError) as exc:
+        raise ValueError("LoRa 分片参数必须是整数") from exc
     if max_packet_bytes > LORA_MAX_PACKET_BYTES and LORA_MAX_PACKET_BYTES > 0:
         # 默认硬限制为 51 字节，保证真实 LoRa 单包特征
         max_packet_bytes = LORA_MAX_PACKET_BYTES
     chunk_size = max_packet_bytes - LORA_HEADER_SIZE
     if chunk_size <= 0:
         raise ValueError("LoRa 单包上限必须大于头部长度")
+    if not (0 <= node_idx <= 255):
+        raise ValueError("LoRa node_idx 需在 0~255 之间")
+    if not (0 <= attempt <= 255):
+        raise ValueError("LoRa attempt 需在 0~255 之间")
     payload = bytes(payload)
     chunks = [payload[i:i + chunk_size] for i in range(0, len(payload), chunk_size)] or [b""]
     total = len(chunks)
-    if total > 255 or attempt > 255:
+    if total > 255:
         raise ValueError("LoRa 分片数量过多")
     fragments = []
     for idx, chunk in enumerate(chunks):
-        header = struct.pack(LORA_HEADER_FMT, LORA_MAGIC, 1, int(node_idx),
-                             idx, total, int(attempt), int(msg_id) & 0xFFFFFFFF)
+        header = struct.pack(LORA_HEADER_FMT, LORA_MAGIC, 1, node_idx,
+                             idx, total, attempt, msg_id & 0xFFFFFFFF)
         frame = header + chunk
-        assert len(frame) <= LORA_MAX_PACKET_BYTES
+        if len(frame) > LORA_MAX_PACKET_BYTES:
+            raise ValueError("LoRa 分片超过单包上限")
         fragments.append(frame)
     return fragments
 
 
 def decode_lora_fragment(data: bytes) -> dict | None:
-    if len(data) < LORA_HEADER_SIZE:
+    if len(data) < LORA_HEADER_SIZE or len(data) > LORA_MAX_PACKET_BYTES:
         return None
     try:
         magic, version, node_idx, frag_idx, frag_total, attempt, msg_id = struct.unpack(
@@ -440,25 +484,56 @@ def decode_lora_fragment(data: bytes) -> dict | None:
 
 
 class LoRaReassembler:
-    def __init__(self):
+    def __init__(self, max_entries: int = LORA_MAX_REASSEMBLY_ENTRIES,
+                 max_bytes: int = LORA_MAX_REASSEMBLY_BYTES):
         self.entries: dict[tuple, dict] = {}
+        self.max_entries = max(1, int(max_entries))
+        self.max_bytes = max(1024, int(max_bytes))
+        self._bytes = 0
+
+    def _drop(self, key: tuple) -> None:
+        entry = self.entries.pop(key, None)
+        if entry:
+            self._bytes -= int(entry.get("bytes", 0))
 
     def add(self, data: bytes, now: float | None = None) -> tuple[tuple | None, bytes | None]:
         frag = decode_lora_fragment(data)
         if not frag:
             return None, None
         key = (frag["node_idx"], frag["msg_id"], frag["attempt"])
-        entry = self.entries.setdefault(key, {
-            "frag_total": frag["frag_total"], "parts": {}, "first_at": now, "updated_at": now,
-        })
-        entry["frag_total"] = frag["frag_total"]
-        entry["parts"][frag["frag_idx"]] = frag["chunk"]
+        entry = self.entries.get(key)
+        if entry is not None and entry["frag_total"] != frag["frag_total"]:
+            return None, None
+        if entry is None:
+            if len(self.entries) >= self.max_entries:
+                # 优先清理最旧条目，仍无法腾出空间则拒绝新分片
+                oldest = min(self.entries, key=lambda k: self.entries[k].get("updated_at") or 0.0)
+                self._drop(oldest)
+            if len(self.entries) >= self.max_entries:
+                return None, None
+            entry = {"frag_total": frag["frag_total"], "parts": {}, "bytes": 0,
+                     "first_at": now, "updated_at": now}
+            self.entries[key] = entry
+        parts = entry["parts"]
+        idx = frag["frag_idx"]
+        if idx not in parts:
+            added = len(frag["chunk"])
+            if self._bytes + added > self.max_bytes:
+                # 内存上限保护：淘汰最旧半成品后仍超限则丢弃该分片
+                oldest = min(self.entries, key=lambda k: self.entries[k].get("updated_at") or 0.0)
+                if oldest != key:
+                    self._drop(oldest)
+                if self._bytes + added > self.max_bytes:
+                    return None, None
+            parts[idx] = frag["chunk"]
+            entry["bytes"] += added
+            self._bytes += added
         if now is not None:
             entry["updated_at"] = now
         total = entry["frag_total"]
-        if len(entry["parts"]) >= total and all(i in entry["parts"] for i in range(total)):
-            payload = b"".join(entry["parts"][i] for i in range(total))
-            self.entries.pop(key, None)
+        if len(parts) >= total and all(i in parts for i in range(total)):
+            payload = b"".join(parts[i] for i in range(total))
+            self._drop(key)
             return key, payload
         return None, None
 
@@ -466,11 +541,15 @@ class LoRaReassembler:
         stale = [k for k, v in self.entries.items()
                  if v.get("updated_at") is not None and now - v["updated_at"] > older_than]
         for key in stale:
-            self.entries.pop(key, None)
+            self._drop(key)
         return len(stale)
 
     def __len__(self):
         return len(self.entries)
+
+    @property
+    def buffered_bytes(self) -> int:
+        return self._bytes
 
 
 def encode_zigbee_frame(envelope: dict) -> bytes:
@@ -478,7 +557,7 @@ def encode_zigbee_frame(envelope: dict) -> bytes:
 
 
 def decode_zigbee_frame(data: bytes) -> dict | None:
-    if not data.startswith(ZB_MAGIC):
+    if len(data) > 65535 or not data.startswith(ZB_MAGIC):
         return None
     try:
         parsed = json.loads(data[len(ZB_MAGIC):].decode("utf-8"))
@@ -563,6 +642,9 @@ class RS485FrameParser:
             })
             self.frames_ok += 1
             del self.buffer[:total]
+        if len(self.buffer) > RS485_MAX_BUFFER_BYTES:
+            self.invalid_frames += 1
+            del self.buffer[:-RS485_MAX_BUFFER_BYTES]
         return frames
 
 
@@ -671,6 +753,11 @@ class ProtocolAdapter:
     def poll(self, now: float) -> list[LinkEvent]:
         return []
 
+    def add_notice(self, text: str) -> None:
+        self.notices.append(str(text))
+        if len(self.notices) > MAX_NOTICES:
+            del self.notices[:-MAX_NOTICES]
+
     def drain_notices(self) -> list[str]:
         notices, self.notices = self.notices, []
         return notices
@@ -774,6 +861,10 @@ class LoRaAdapter(ProtocolAdapter):
                 })
             if lost == 0:
                 success_attempt = attempt
+                if len(self.pending) >= LORA_MAX_PENDING:
+                    oldest = min(self.pending, key=lambda k: self.pending[k].get("sent_at", 0.0))
+                    self.pending.pop(oldest, None)
+                    self.bump("pending_dropped")
                 self.pending[(node_idx, msg_int, attempt)] = {
                     "event": event,
                     "sent_at": now,
@@ -787,11 +878,11 @@ class LoRaAdapter(ProtocolAdapter):
         if success_attempt is None:
             self.bump("messages_lost", sn)
             self.bump("retransmissions", sn, max_retries)
-            self.notices.append(
+            self.add_notice(
                 f"LoRa 节点 {sn} 消息 {event.msg_id} 重传 {max_retries} 次后仍丢失")
         elif success_attempt > 0:
             self.bump("retransmissions", sn, success_attempt)
-            self.notices.append(
+            self.add_notice(
                 f"LoRa 节点 {sn} 消息 {event.msg_id} 分片丢失，重传 {success_attempt} 次后成功")
         return scheduled
 
@@ -836,6 +927,11 @@ class LoRaAdapter(ProtocolAdapter):
         stale = self.reassembler.purge(now, older_than=30.0)
         if stale:
             self.bump("reassembly_expired", None, stale)
+        expired_pending = [k for k, meta in self.pending.items() if now - meta.get("sent_at", now) > 30.0]
+        for key in expired_pending:
+            self.pending.pop(key, None)
+        if expired_pending:
+            self.bump("pending_expired", None, len(expired_pending))
         return []
 
     def snapshot(self) -> dict:
@@ -843,6 +939,8 @@ class LoRaAdapter(ProtocolAdapter):
         out.update({
             "carrier": self.carrier.info(),
             "pending_reassembly": len(self.reassembler),
+            "pending_bytes": self.reassembler.buffered_bytes,
+            "pending_messages": len(self.pending),
             "max_packet_bytes": LORA_MAX_PACKET_BYTES,
             "defaults": copy.deepcopy(self.defaults),
         })
@@ -903,7 +1001,7 @@ class ZigBeeAdapter(ProtocolAdapter):
             self.bump("packets_sent", sn)
             self.bump("packets_lost", sn)
             self.bump("messages_lost", sn)
-            self.notices.append(f"ZigBee 节点 {sn} 短时断链 {outage_ms:.0f}ms")
+            self.add_notice(f"ZigBee 节点 {sn} 短时断链 {outage_ms:.0f}ms")
             return None
         # 偶发重路由
         st["send_count"] += 1
@@ -918,7 +1016,7 @@ class ZigBeeAdapter(ProtocolAdapter):
             st["route"] = route
             rerouted = True
             self.bump("reroutes", sn)
-            self.notices.append(f"ZigBee 节点 {sn} 重路由 -> {'/'.join(route)}")
+            self.add_notice(f"ZigBee 节点 {sn} 重路由 -> {'/'.join(route)}")
         else:
             route = st["route"]
         hops = max(1, len(route) - 1)
@@ -937,6 +1035,10 @@ class ZigBeeAdapter(ProtocolAdapter):
         due = now + total_delay / 1000.0
         envelope = event.to_dict()
         frame = encode_zigbee_frame(envelope)
+        if len(self.pending) >= ZIGBEE_MAX_PENDING:
+            oldest = min(self.pending, key=lambda k: self.pending[k].get("sent_at", 0.0))
+            self.pending.pop(oldest, None)
+            self.bump("pending_dropped")
         self.pending[event.msg_id] = {
             "event": event,
             "sent_at": now,
@@ -1007,6 +1109,9 @@ class ZigBeeAdapter(ProtocolAdapter):
         if sleep_interval > 0:
             if st["next_wake"] is None:
                 st["next_wake"] = now + sleep_interval
+            if len(st["buffers"]) >= ZIGBEE_MAX_SLEEP_BUFFER:
+                st["buffers"].pop(0)
+                self.bump("sleep_dropped", sn)
             st["buffers"].append((event, now))
             self.bump("sleep_buffered", sn)
             if now >= st["next_wake"]:
@@ -1025,6 +1130,11 @@ class ZigBeeAdapter(ProtocolAdapter):
                 opts = self.opts(sn)
                 interval = float(opts.get("sleep_interval_sec", 0) or 0)
                 st["next_wake"] = now + interval if interval > 0 else None
+        expired = [k for k, meta in self.pending.items() if now - meta.get("sent_at", now) > 60.0]
+        for key in expired:
+            self.pending.pop(key, None)
+        if expired:
+            self.bump("pending_expired", None, len(expired))
         return scheduled
 
     def transmit(self, item: dict) -> None:
@@ -1080,12 +1190,15 @@ class RS485Adapter(ProtocolAdapter):
 
     def __init__(self, registry, rng, defaults=None, gateway_sn="GW-001"):
         super().__init__(registry, rng, defaults, gateway_sn)
+        self.fallback_reason = ""
         try:
             self.carrier = PtyCarrier()
             self.port = self.carrier.port
-        except Exception:
+        except Exception as exc:
             self.carrier = MemoryCarrier()
             self.port = None
+            self.fallback_reason = f"PTY 不可用，已回退内存串口：{exc.__class__.__name__}"
+            self.add_notice(f"RS485 {self.fallback_reason}（Windows 属正常降级）")
         self.parser = RS485FrameParser()
         self.pending: dict[tuple, dict] = {}
         self._msg_seq = 0
@@ -1117,8 +1230,12 @@ class RS485Adapter(ProtocolAdapter):
             frame = bytes(b)
             self.bump("packets_lost", sn)
             self.bump("messages_lost", sn)
-            self.notices.append(f"RS485 节点 {sn} 帧损坏（CRC 校验失败）")
+            self.add_notice(f"RS485 节点 {sn} 帧损坏（CRC 校验失败）")
         else:
+            if len(self.pending) >= RS485_MAX_PENDING:
+                oldest = min(self.pending, key=lambda k: self.pending[k].get("sent_at", 0.0))
+                self.pending.pop(oldest, None)
+                self.bump("pending_dropped")
             self.pending[(addr, msg_int)] = {
                 "event": event,
                 "sent_at": now,
@@ -1136,6 +1253,14 @@ class RS485Adapter(ProtocolAdapter):
 
     def transmit(self, item: dict) -> None:
         self.carrier.send(item["bytes"])
+
+    def tick(self, now: float) -> list[dict]:
+        expired = [k for k, meta in self.pending.items() if now - meta.get("sent_at", now) > 60.0]
+        for key in expired:
+            self.pending.pop(key, None)
+        if expired:
+            self.bump("pending_expired", None, len(expired))
+        return []
 
     def poll(self, now: float) -> list[LinkEvent]:
         events = []
@@ -1171,8 +1296,10 @@ class RS485Adapter(ProtocolAdapter):
         out.update({
             "carrier": self.carrier.info(),
             "port": self.port,
+            "fallback": self.fallback_reason,
             "crc_errors": self.parser.crc_errors,
             "frames_ok": self.parser.frames_ok,
+            "pending_messages": len(self.pending),
             "defaults": copy.deepcopy(self.defaults),
         })
         return out
@@ -1200,10 +1327,12 @@ class LinkManager:
         self.rng = rng
         self.gateway_sn = gateway_sn
         self.protocols_cfg = config.get("protocols") or {}
+        self.lock = threading.RLock()
         self.adapters: dict[str, ProtocolAdapter] = {}
         self.scheduled: list[dict] = []
         self._seq = 0
         self.notices: list[str] = []
+        self.dropped_scheduled = 0
         for node in config.get("nodes", []):
             self.registry.register(node)
             link_type = (node.get("link") or {}).get("type", "wifi-http")
@@ -1216,70 +1345,85 @@ class LinkManager:
                 self.adapters[link_type] = adapter
             adapter.add_node(node)
 
+    def _add_notice(self, text: str) -> None:
+        self.notices.append(str(text))
+        if len(self.notices) > MAX_NOTICES:
+            del self.notices[:-MAX_NOTICES]
+
     def _extend(self, items: list[dict]) -> None:
         for item in items or []:
             self._seq += 1
             item.setdefault("_seq", self._seq)
             item.setdefault("adapter", None)
             self.scheduled.append(item)
+        if len(self.scheduled) > LINKS_MAX_SCHEDULED:
+            overflow = len(self.scheduled) - LINKS_MAX_SCHEDULED
+            del self.scheduled[:overflow]
+            self.dropped_scheduled += overflow
 
     def send_event(self, node: dict, event: LinkEvent, now: float) -> None:
         link_type = (node.get("link") or {}).get("type", "wifi-http")
         adapter = self.adapters.get(link_type)
         if adapter is None:
             return
-        self._extend(adapter.send_event(node, event, now))
+        with self.lock:
+            self._extend(adapter.send_event(node, event, now))
 
     def tick(self, now: float, on_event) -> list[LinkEvent]:
-        for adapter in self.adapters.values():
-            self._extend(adapter.tick(now))
-        due = []
-        rest = []
-        for item in self.scheduled:
-            if float(item.get("due_at", 0.0)) <= now:
-                due.append(item)
-            else:
-                rest.append(item)
-        self.scheduled = rest
-        due.sort(key=lambda item: (float(item.get("due_at", 0.0)), item.get("_seq", 0)))
         produced: list[LinkEvent] = []
-        for item in due:
-            adapter = item.get("adapter")
-            if adapter is None:
-                continue
-            if "direct_event" in item:
-                event = adapter.record_direct(item, now)
-                produced.append(event)
-            else:
+        with self.lock:
+            for adapter in self.adapters.values():
+                self._extend(adapter.tick(now))
+            due = []
+            rest = []
+            for item in self.scheduled:
+                if float(item.get("due_at", 0.0)) <= now:
+                    due.append(item)
+                else:
+                    rest.append(item)
+            self.scheduled = rest
+            due.sort(key=lambda item: (float(item.get("due_at", 0.0)), item.get("_seq", 0)))
+            for item in due:
+                adapter = item.get("adapter")
+                if adapter is None:
+                    continue
+                if "direct_event" in item:
+                    event = adapter.record_direct(item, now)
+                    produced.append(event)
+                else:
+                    try:
+                        adapter.transmit(item)
+                    except Exception as exc:
+                        adapter.bump("errors")
+                        adapter.add_notice(f"{adapter.name} 发送异常：{exc.__class__.__name__}")
+            for adapter in self.adapters.values():
                 try:
-                    adapter.transmit(item)
+                    produced.extend(adapter.poll(now))
                 except Exception as exc:
                     adapter.bump("errors")
-                    adapter.notices.append(f"{adapter.name} 发送异常：{exc}")
-        for adapter in self.adapters.values():
-            try:
-                produced.extend(adapter.poll(now))
-            except Exception as exc:
-                adapter.bump("errors")
-                adapter.notices.append(f"{adapter.name} 接收异常：{exc}")
-            for notice in adapter.drain_notices():
-                self.notices.append(notice)
+                    adapter.add_notice(f"{adapter.name} 接收异常：{exc.__class__.__name__}")
+                for notice in adapter.drain_notices():
+                    self._add_notice(notice)
+        # 回调放在锁外，避免与 SimState.snapshot 形成锁顺序反转
         for event in produced:
             self.registry.update_seen(event, now)
             on_event(event, now)
         return produced
 
     def drain_notices(self) -> list[str]:
-        notices, self.notices = self.notices, []
-        return notices
+        with self.lock:
+            notices, self.notices = self.notices, []
+            return notices
 
     def snapshot(self) -> dict:
-        return {
-            "protocols": {name: adapter.snapshot() for name, adapter in self.adapters.items()},
-            "registry": self.registry.snapshot(),
-            "scheduled": len(self.scheduled),
-            "gateway_sn": self.gateway_sn,
-        }
+        with self.lock:
+            return {
+                "protocols": {name: adapter.snapshot() for name, adapter in self.adapters.items()},
+                "registry": self.registry.snapshot(),
+                "scheduled": len(self.scheduled),
+                "dropped_scheduled": self.dropped_scheduled,
+                "gateway_sn": self.gateway_sn,
+            }
 
     def close(self) -> None:
         for adapter in self.adapters.values():

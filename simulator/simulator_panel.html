@@ -1322,7 +1322,7 @@ function renderActuators() {
       <div class="hw-body">
         <div class="hw-line">
           <span class="pill ${a.state ? "ok" : "bad"}">${stateText}</span>
-          <span class="k">模式：${MODE_TEXT[a.mode] || a.mode}</span>
+          <span class="k">模式：${esc(MODE_TEXT[a.mode] || a.mode)}</span>
         </div>
         <div class="hint">${esc(sub)}</div>
         <div class="actuator-actions">
@@ -1373,7 +1373,7 @@ function renderCameras() {
     const opened = previewOpen.has(id);
     const previewSrc = isFrame && mediaUrl ? `${mediaUrl}?t=${Date.now()}` : mediaUrl;
     return `<section class="node-card">
-      <div class="node-head"><h2>${esc(cam.name || ("摄像头 " + id))}</h2><span>CAM-${id}</span></div>
+      <div class="node-head"><h2>${esc(cam.name || ("摄像头 " + id))}</h2><span>CAM-${esc(id)}</span></div>
       <div class="hw-body">
         <div class="camera-status">
           <span class="pill ${stateCls}">${stateText}</span>
@@ -1381,13 +1381,13 @@ function renderCameras() {
         </div>
         <div class="camera-actions">
           ${configured
-            ? `<button type="button" data-cam-preview="${id}">${opened ? "关闭预览" : "显示预览"}</button>`
+            ? `<button type="button" data-cam-preview="${esc(id)}">${opened ? "关闭预览" : "显示预览"}</button>`
             : `<span class="hint">未配置视频流</span>`}
           ${configured
             ? `<a href="${esc(mediaUrl)}" target="_blank" rel="noopener">${isFrame ? "打开最新画面" : "打开视频流"}</a>` : ""}
         </div>
-        <div class="camera-preview ${opened ? "show" : ""}" data-cam-box="${id}">
-          <img data-cam-img="${id}" ${opened && previewSrc ? `src="${esc(previewSrc)}"` : ""} alt="${esc(cam.name || "")}">
+        <div class="camera-preview ${opened ? "show" : ""}" data-cam-box="${esc(id)}">
+          <img data-cam-img="${esc(id)}" ${opened && previewSrc ? `src="${esc(previewSrc)}"` : ""} alt="${esc(cam.name || "")}">
         </div>
       </div>
     </section>`;
@@ -1847,7 +1847,7 @@ function renderSvCams() {
     svCamsKey = key;
     box.innerHTML = cams.map((c) => {
       const media = svCamMedia(c);
-      return `<div class="sv-cam" data-cam="${c.camera_id}">` +
+      return `<div class="sv-cam" data-cam="${esc(c.camera_id)}">` +
         `<img alt="${esc(c.name || ("摄像头 " + c.camera_id))}" data-src="${esc(media.url)}" data-frame="${media.frame ? "1" : "0"}">` +
         `<span class="stat">连接中</span><span class="tag">${esc(c.name || ("摄像头 " + c.camera_id))}</span></div>`;
     }).join("");

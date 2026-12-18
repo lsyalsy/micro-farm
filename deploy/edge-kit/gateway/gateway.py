@@ -18,8 +18,10 @@
 from __future__ import annotations
 
 import argparse
+import hmac
 import json
 import os
+import posixpath
 import random
 import signal
 import sqlite3
@@ -32,7 +34,7 @@ import urllib.request
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import quote, unquote, urlparse
 
 BASE_DIR = Path(__file__).resolve().parent
 TZ = timezone(timedelta(hours=8))
@@ -49,10 +51,17 @@ DEFAULT_CONFIG = {
         "send_interval_sec": 0.02,
         "passthrough": True,
         "passthrough_timeout_sec": 4.0,
+        "passthrough_prefixes": ["/api/devices/", "/api/cameras"],
     },
     "retry": {"base_sec": 1.0, "max_sec": 30.0, "jitter": 0.1},
-    "storage": {"db_path": "data/queue.db"},
+    "storage": {
+        "db_path": "data/queue.db",
+        "max_rows": 5000,
+        "max_pending": 2000,
+        "retention_sec": 7 * 86400,
+    },
     "status": {"recent_limit": 20},
+    "auth": {"token": ""},
 }
 
 ENV_MAP = {
@@ -63,10 +72,18 @@ ENV_MAP = {
     "GATEWAY_SEND_INTERVAL": ("cloud", "send_interval_sec", float),
     "GATEWAY_PASSTHROUGH": ("cloud", "passthrough", bool),
     "GATEWAY_DB_PATH": ("storage", "db_path", str),
+    "GATEWAY_MAX_ROWS": ("storage", "max_rows", int),
+    "GATEWAY_MAX_PENDING": ("storage", "max_pending", int),
+    "GATEWAY_RETENTION_SEC": ("storage", "retention_sec", float),
     "GATEWAY_RETRY_BASE": ("retry", "base_sec", float),
     "GATEWAY_RETRY_MAX": ("retry", "max_sec", float),
     "GATEWAY_RETRY_JITTER": ("retry", "jitter", float),
+    "GATEWAY_API_TOKEN": ("auth", "token", str),
 }
+
+
+class QueueFullError(RuntimeError):
+    """待发送队列达到上限，拒绝新报文。"""
 
 
 def now_iso() -> str:
@@ -178,16 +195,27 @@ def _set_cfg(cfg: dict, section: str, key: str, value, cast) -> None:
         raise SystemExit(f"配置项 {section}.{key} 值无效: {value!r} ({exc})")
 
 
+def _positive(value, label: str, minimum: float = 0.05) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise SystemExit(f"配置项 {label} 值无效: {value!r} ({exc})")
+    if number <= 0 or number != number or number in (float("inf"), float("-inf")):
+        raise SystemExit(f"配置项 {label} 必须为正数: {value!r}")
+    return max(minimum, number)
+
+
 def merge_config(file_cfg: dict) -> dict:
+    if file_cfg is not None and not isinstance(file_cfg, dict):
+        raise SystemExit("配置文件顶层必须是映射（key: value）")
     cfg = {section: dict(values) for section, values in DEFAULT_CONFIG.items()}
     for section, values in (file_cfg or {}).items():
-        if section not in cfg:
-            cfg[section] = values if isinstance(values, dict) else {}
-            continue
-        if isinstance(values, dict):
+        if section in cfg:
+            if not isinstance(values, dict):
+                raise SystemExit(f"配置节 {section} 必须是映射（key: value）")
             cfg[section].update(values)
         else:
-            cfg[section] = values
+            cfg[section] = values if isinstance(values, dict) else {}
 
     for env_name, (section, key, cast) in ENV_MAP.items():
         raw = os.environ.get(env_name)
@@ -196,12 +224,28 @@ def merge_config(file_cfg: dict) -> dict:
 
     # 类型收口，避免 YAML 写错类型
     _set_cfg(cfg, "listen", "host", cfg["listen"].get("host", "0.0.0.0"), str)
+    host = cfg["listen"]["host"].strip()
+    if not host:
+        raise SystemExit("listen.host 不能为空")
+    cfg["listen"]["host"] = host
     _set_cfg(cfg, "listen", "port", cfg["listen"].get("port", 8080), int)
+    if not (1 <= cfg["listen"]["port"] <= 65535):
+        raise SystemExit(f"listen.port 需在 1~65535 之间: {cfg['listen']['port']!r}")
     _set_cfg(cfg, "cloud", "base_url", cfg["cloud"].get("base_url", ""), str)
     _set_cfg(cfg, "cloud", "timeout_sec", cfg["cloud"].get("timeout_sec", 5.0), float)
+    cfg["cloud"]["timeout_sec"] = _positive(cfg["cloud"]["timeout_sec"], "cloud.timeout_sec")
     _set_cfg(cfg, "cloud", "send_interval_sec", cfg["cloud"].get("send_interval_sec", 0.02), float)
+    cfg["cloud"]["send_interval_sec"] = max(0.0, cfg["cloud"]["send_interval_sec"])
     _set_cfg(cfg, "cloud", "passthrough", cfg["cloud"].get("passthrough", True), _to_bool)
     _set_cfg(cfg, "cloud", "passthrough_timeout_sec", cfg["cloud"].get("passthrough_timeout_sec", 4.0), float)
+    cfg["cloud"]["passthrough_timeout_sec"] = _positive(
+        cfg["cloud"]["passthrough_timeout_sec"], "cloud.passthrough_timeout_sec")
+    prefixes = cfg["cloud"].get("passthrough_prefixes", DEFAULT_CONFIG["cloud"]["passthrough_prefixes"])
+    if isinstance(prefixes, str):
+        prefixes = [p.strip() for p in prefixes.split(",") if p.strip()]
+    if not isinstance(prefixes, list) or not all(isinstance(p, str) for p in prefixes):
+        raise SystemExit("cloud.passthrough_prefixes 必须是字符串列表或逗号分隔字符串")
+    cfg["cloud"]["passthrough_prefixes"] = [p.strip() for p in prefixes if p.strip()]
     _set_cfg(cfg, "retry", "base_sec", cfg["retry"].get("base_sec", 1.0), float)
     _set_cfg(cfg, "retry", "max_sec", cfg["retry"].get("max_sec", 30.0), float)
     _set_cfg(cfg, "retry", "jitter", cfg["retry"].get("jitter", 0.1), float)
@@ -209,7 +253,18 @@ def merge_config(file_cfg: dict) -> dict:
     cfg["retry"]["max_sec"] = max(cfg["retry"]["base_sec"], cfg["retry"]["max_sec"])
     cfg["retry"]["jitter"] = min(max(0.0, cfg["retry"]["jitter"]), 0.9)
     _set_cfg(cfg, "storage", "db_path", cfg["storage"].get("db_path", "data/queue.db"), str)
+    if not str(cfg["storage"]["db_path"]).strip():
+        raise SystemExit("storage.db_path 不能为空")
+    _set_cfg(cfg, "storage", "max_rows", cfg["storage"].get("max_rows", 5000), int)
+    _set_cfg(cfg, "storage", "max_pending", cfg["storage"].get("max_pending", 2000), int)
+    _set_cfg(cfg, "storage", "retention_sec", cfg["storage"].get("retention_sec", 7 * 86400), float)
+    cfg["storage"]["max_rows"] = max(10, min(1000000, cfg["storage"]["max_rows"]))
+    cfg["storage"]["max_pending"] = max(1, min(cfg["storage"]["max_rows"], cfg["storage"]["max_pending"]))
+    cfg["storage"]["retention_sec"] = max(60.0, cfg["storage"]["retention_sec"])
     _set_cfg(cfg, "status", "recent_limit", cfg["status"].get("recent_limit", 20), int)
+    cfg["status"]["recent_limit"] = max(1, min(200, cfg["status"]["recent_limit"]))
+    _set_cfg(cfg, "auth", "token", cfg["auth"].get("token") or "", str)
+    cfg["auth"]["token"] = cfg["auth"]["token"].strip()
     cfg["cloud"]["base_url"] = cfg["cloud"]["base_url"].rstrip("/")
     if not cfg["cloud"]["base_url"].startswith(("http://", "https://")):
         raise SystemExit(f"cloud.base_url 必须以 http:// 或 https:// 开头: {cfg['cloud']['base_url']!r}")
@@ -259,12 +314,16 @@ class Store:
         "last_error": "",
     }
 
-    def __init__(self, db_path: str):
+    def __init__(self, db_path: str, *, max_rows: int = 5000, max_pending: int = 2000,
+                 retention_sec: float = 7 * 86400):
         path = Path(db_path)
         if not path.is_absolute():
             path = BASE_DIR / path
         path.parent.mkdir(parents=True, exist_ok=True)
         self.path = str(path)
+        self.max_rows = max(10, int(max_rows))
+        self.max_pending = max(1, min(self.max_rows, int(max_pending)))
+        self.retention_sec = max(60.0, float(retention_sec))
         self.lock = threading.Lock()
         self.conn = sqlite3.connect(self.path, check_same_thread=False, timeout=10.0)
         self.conn.row_factory = sqlite3.Row
@@ -275,7 +334,28 @@ class Store:
             self.conn.executescript(self.SCHEMA)
             for key, value in self.META_DEFAULTS.items():
                 self.conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES(?, ?)", (key, value))
+            self._prune_locked(time.time())
             self.conn.commit()
+
+    def _prune_locked(self, now: float | None = None) -> int:
+        """清理过期/超量的已送达、失败记录，避免 SQLite 磁盘无限增长。"""
+        now = time.time() if now is None else float(now)
+        removed = self.conn.execute(
+            "DELETE FROM outbox WHERE status<>'pending' AND updated_at < ?",
+            (now - self.retention_sec,)).rowcount or 0
+        total = int(self.conn.execute("SELECT COUNT(*) AS c FROM outbox").fetchone()["c"])
+        excess = total - self.max_rows
+        if excess > 0:
+            rows = self.conn.execute(
+                "SELECT seq FROM outbox WHERE status<>'pending' ORDER BY seq LIMIT ?",
+                (excess,)).fetchall()
+            if rows:
+                seqs = [int(row["seq"]) for row in rows]
+                placeholders = ",".join("?" for _ in seqs)
+                cur = self.conn.execute(
+                    f"DELETE FROM outbox WHERE seq IN ({placeholders})", tuple(seqs))
+                removed += cur.rowcount or 0
+        return removed
 
     # ---- meta ----
     def _meta_get(self, key: str, default: str = "") -> str:
@@ -314,6 +394,10 @@ class Store:
                     "SELECT COUNT(*) AS c FROM outbox WHERE status='pending'").fetchone()["c"]
                 self.conn.commit()
                 return False, int(existing["seq"]), int(pending)
+            pending = int(self.conn.execute(
+                "SELECT COUNT(*) AS c FROM outbox WHERE status='pending'").fetchone()["c"])
+            if pending >= self.max_pending:
+                raise QueueFullError(f"待发送队列已满（{self.max_pending} 条），请稍后重试")
             cur = self.conn.execute(
                 "INSERT INTO outbox(msg_id, path, body, node_sn, kind, client_supplied, status,"
                 " attempts, next_attempt_at, created_at, updated_at)"
@@ -321,15 +405,23 @@ class Store:
                 (msg_id, path, body, node_sn, kind, 1 if client_supplied else 0, now, now),
             )
             self._meta_incr("inbound_accepted")
-            pending = self.conn.execute(
-                "SELECT COUNT(*) AS c FROM outbox WHERE status='pending'").fetchone()["c"]
+            pending = int(self.conn.execute(
+                "SELECT COUNT(*) AS c FROM outbox WHERE status='pending'").fetchone()["c"])
+            self._prune_locked(now)
             self.conn.commit()
-            return True, int(cur.lastrowid), int(pending)
+            return True, int(cur.lastrowid), pending
 
     def record_rejected(self) -> None:
         with self.lock:
             self._meta_incr("inbound_rejected")
             self.conn.commit()
+
+    def prune(self, now: float | None = None) -> int:
+        with self.lock:
+            removed = self._prune_locked(now)
+            if removed:
+                self.conn.commit()
+            return removed
 
     # ---- 出队/更新 ----
     def next_pending(self) -> dict | None:
@@ -461,15 +553,13 @@ class Forwarder(threading.Thread):
                 raw = resp.read(65536).decode("utf-8", "replace")
         except urllib.error.HTTPError as exc:
             status = exc.code
-            try:
-                raw = exc.read(65536).decode("utf-8", "replace")
-            except Exception:
-                raw = ""
+            detail = f"HTTP {status}"
             if status in (408, 425, 429) or status >= 500:
-                return "retry", status, f"HTTP {status}: {raw[:160]}"
-            return "fail", status, f"HTTP {status}: {raw[:160]}"
+                return "retry", status, detail
+            return "fail", status, detail
         except Exception as exc:  # 连接拒绝 / 超时 / DNS / 网络不可达
-            return "retry", None, f"network error: {exc}"
+            log(f"[forward-error] {item['path']} {exc.__class__.__name__}")
+            return "retry", None, "network error"
 
         parsed = None
         if raw.strip():
@@ -481,9 +571,9 @@ class Forwarder(threading.Thread):
             if isinstance(parsed, dict) and parsed.get("code", 0) == 0:
                 return "ok", status, ""
             if isinstance(parsed, dict) and "code" in parsed:
-                return "fail", status, f"cloud rejected code={parsed.get('code')} message={parsed.get('message')}"
-            return "retry", status, f"invalid cloud response: {raw[:160]!r}"
-        return "retry", status, f"HTTP {status}: {raw[:160]}"
+                return "fail", status, f"cloud rejected code={parsed.get('code')}"
+            return "retry", status, f"invalid cloud response (HTTP {status})"
+        return "retry", status, f"HTTP {status}"
 
     def _backoff(self, attempts: int) -> float:
         delay = min(self.max_sec, self.base_sec * (2 ** min(max(attempts - 1, 0), 20)))
@@ -513,6 +603,8 @@ class Forwarder(threading.Thread):
 
             if result == "ok":
                 self.store.mark_delivered(seq, item["msg_id"], status_code or 200, {})
+                if attempts_before + 1 == 1:
+                    self.store.prune()
                 log(f"[forward] seq={seq} {item['path']} node={item['node_sn']} -> {status_code} 已送达 "
                     f"msg_id={item['msg_id']} attempts={attempts_before + 1}")
                 if self.send_interval > 0:
@@ -631,13 +723,13 @@ async function refresh() {
       tbody.innerHTML = '<tr><td colspan="8">队列中还没有消息</td></tr>';
     } else {
       tbody.innerHTML = rows.map(r => `<tr>
-        <td class="mono">${r.seq}</td>
-        <td class="st-${r.status}">${r.status}</td>
-        <td class="mono">${r.path}</td>
-        <td>${r.node_sn || "-"}</td>
-        <td class="mono" style="max-width:180px;word-break:break-all">${r.msg_id}</td>
-        <td>${r.attempts}</td>
-        <td class="mono">${fmtTime(r.created_at)}</td>
+        <td class="mono">${escapeHtml(r.seq)}</td>
+        <td class="st-${escapeHtml(r.status)}">${escapeHtml(r.status)}</td>
+        <td class="mono">${escapeHtml(r.path)}</td>
+        <td>${escapeHtml(r.node_sn || "-")}</td>
+        <td class="mono" style="max-width:180px;word-break:break-all">${escapeHtml(r.msg_id)}</td>
+        <td>${escapeHtml(r.attempts)}</td>
+        <td class="mono">${escapeHtml(fmtTime(r.created_at))}</td>
         <td>${r.last_error ? `<span class="err">${escapeHtml(r.last_error)}</span>` : `<span class="mono">${escapeHtml(r.body_preview || "")}</span>`}</td>
       </tr>`).join("");
     }
@@ -657,6 +749,7 @@ setInterval(refresh, 2000);
 class GatewayHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
     daemon_threads = True
+    request_queue_size = 64
 
     def __init__(self, server_address, handler_cls, cfg: dict, store: Store,
                  wake_event: threading.Event, started_at: float):
@@ -716,9 +809,28 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     server_version = "MicroFarmEdgeGateway/1.0"
     protocol_version = "HTTP/1.0"  # 每请求短连接，避免未读请求体污染复用的长连接
+    timeout = 15.0
 
     def log_message(self, fmt, *args):  # 关闭逐请求访问日志，避免设备轮询刷屏
         return
+
+    def _authorized(self) -> bool:
+        token = str(self.server.cfg.get("auth", {}).get("token", "") or "")
+        if not token:
+            return True
+        supplied = (self.headers.get("X-Gateway-Token") or "").strip()
+        if not supplied:
+            auth_header = (self.headers.get("Authorization") or "").strip()
+            if auth_header.lower().startswith("bearer "):
+                supplied = auth_header[7:].strip()
+        return bool(supplied) and hmac.compare_digest(
+            supplied.encode("utf-8"), token.encode("utf-8"))
+
+    def _require_auth(self) -> bool:
+        if self._authorized():
+            return True
+        self._send_json(401, {"code": 40101, "message": "未授权访问", "data": None})
+        return False
 
     # ---- 响应工具 ----
     def _send_bytes(self, status: int, body: bytes, content_type: str) -> None:
@@ -727,6 +839,9 @@ class GatewayHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Type", content_type)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.send_header("Referrer-Policy", "same-origin")
             self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
@@ -751,6 +866,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
     # ---- GET ----
     def do_GET(self):
+        if not self._require_auth():
+            return
         path = urlparse(self.path).path
         if path == "/health":
             self._send_json(200, self.server.health_payload())
@@ -774,18 +891,20 @@ class GatewayHandler(BaseHTTPRequestHandler):
             })
             return
         if path.startswith("/api/") and self.server.cfg["cloud"]["passthrough"]:
-            self._passthrough("GET", path)
+            self._passthrough("GET")
             return
         self._send_json(404, {"code": 404, "message": "Not Found", "data": None})
 
     # ---- POST ----
     def do_POST(self):
+        if not self._require_auth():
+            return
         path = urlparse(self.path).path
         if path in QUEUE_PATHS:
             self._handle_ingest(path)
             return
         if path.startswith("/api/") and self.server.cfg["cloud"]["passthrough"]:
-            self._passthrough("POST", path)
+            self._passthrough("POST")
             return
         self._send_json(404, {"code": 404, "message": "Not Found", "data": None})
 
@@ -829,10 +948,15 @@ class GatewayHandler(BaseHTTPRequestHandler):
 
         canonical = json.dumps(body, ensure_ascii=False, separators=(",", ":"))
         kind = "heartbeat" if path.endswith("/heartbeat") else "telemetry"
-        queued, seq, pending = self.server.store.enqueue(
-            msg_id=msg_id, path=path, body=canonical, node_sn=node_sn, kind=kind,
-            client_supplied=bool(client_msg_id),
-        )
+        try:
+            queued, seq, pending = self.server.store.enqueue(
+                msg_id=msg_id, path=path, body=canonical, node_sn=node_sn, kind=kind,
+                client_supplied=bool(client_msg_id),
+            )
+        except QueueFullError:
+            self.server.store.record_rejected()
+            self._send_json(503, {"code": 50301, "message": "网关队列已满，请稍后重试", "data": None})
+            return
         if queued:
             self.server.wake_event.set()
             if pending == 1 or pending % 50 == 0:
@@ -850,10 +974,44 @@ class GatewayHandler(BaseHTTPRequestHandler):
             },
         })
 
-    # ---- 可选直通：指令轮询 / 回执 / 摄像头列表等，不缓存 ----
-    def _passthrough(self, method: str, path: str) -> None:
+    # ---- 可选直通：仅允许白名单前缀（指令轮询 / 回执 / 摄像头列表等），不缓存 ----
+    def _passthrough_target(self) -> str | None:
+        parsed = urlparse(self.path)
+        raw_path = parsed.path or "/"
+        decoded_path = unquote(raw_path)
+        if "\x00" in decoded_path or "\\" in decoded_path:
+            return None
+        parts = decoded_path.split("/")
+        if any(part in ("..", ".") for part in parts):
+            return None
+        norm = posixpath.normpath(decoded_path)
+        if not norm.startswith("/"):
+            norm = "/" + norm
+        prefixes = self.server.cfg["cloud"].get("passthrough_prefixes") or []
+        allowed = False
+        for prefix in prefixes:
+            p = str(prefix).strip()
+            if not p:
+                continue
+            if p.endswith("/"):
+                if norm.startswith(p) or norm == p.rstrip("/"):
+                    allowed = True
+                    break
+            elif norm == p or norm.startswith(p + "/"):
+                allowed = True
+                break
+        if not allowed:
+            return None
+        target_path = quote(norm, safe="/:@!$&'()*+,;=-._~")
+        return target_path + ("?" + parsed.query if parsed.query else "")
+
+    def _passthrough(self, method: str) -> None:
         cfg = self.server.cfg
-        url = cfg["cloud"]["base_url"] + self.path
+        target = self._passthrough_target()
+        if target is None:
+            self._send_json(403, {"code": 40301, "message": "直通路径不在白名单内", "data": None})
+            return
+        url = cfg["cloud"]["base_url"] + target
         body = self._read_body() if method == "POST" else None
         if method == "POST" and body is None:
             self._send_json(413, {"code": 41301, "message": "报文过大", "data": None})
@@ -880,7 +1038,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
             ctype = exc.headers.get("Content-Type") if exc.headers else None
             ctype = ctype or "application/json; charset=utf-8"
         except Exception as exc:
-            self._send_json(502, {"code": 50201, "message": f"云端不可达: {exc}", "data": None})
+            log(f"[passthrough-error] {method} {target} {exc.__class__.__name__}")
+            self._send_json(502, {"code": 50201, "message": "云端不可达，请稍后重试", "data": None})
             return
         self._send_bytes(status, resp_body, ctype)
 
@@ -914,7 +1073,10 @@ def main() -> int:
     if not cfg["cloud"]["base_url"].startswith(("http://", "https://")):
         raise SystemExit(f"cloud.base_url 无效: {cfg['cloud']['base_url']!r}")
 
-    store = Store(cfg["storage"]["db_path"])
+    store = Store(cfg["storage"]["db_path"],
+                  max_rows=cfg["storage"]["max_rows"],
+                  max_pending=cfg["storage"]["max_pending"],
+                  retention_sec=cfg["storage"]["retention_sec"])
     wake_event = threading.Event()
     forwarder = Forwarder(store, cfg, wake_event)
     started_at = time.time()
@@ -935,12 +1097,18 @@ def main() -> int:
             forwarder.stop()
             threading.Thread(target=server.shutdown, daemon=True).start()
 
-    signal.signal(signal.SIGINT, _shutdown)
-    signal.signal(signal.SIGTERM, _shutdown)
+    try:
+        signal.signal(signal.SIGINT, _shutdown)
+        if hasattr(signal, "SIGTERM"):
+            signal.signal(signal.SIGTERM, _shutdown)
+    except (ValueError, OSError):
+        # 非主线程或受限 Windows 环境无法注册信号处理器时仍可正常运行
+        pass
 
     log(f"micro-farm 边缘网关启动：监听 http://{host}:{port} -> 云端 {cfg['cloud']['base_url']}")
     log(f"SQLite 队列={store.path}；设备接口 {', '.join(QUEUE_PATHS)}；"
-        f"直通代理={'开启' if cfg['cloud']['passthrough'] else '关闭'}")
+        f"直通代理={'开启' if cfg['cloud']['passthrough'] else '关闭'}；"
+        f"鉴权={'开启' if cfg['auth']['token'] else '关闭（局域网演示默认）'}")
     log(f"状态页 http://127.0.0.1:{port}/  健康检查 http://127.0.0.1:{port}/health")
     forwarder.start()
     try:

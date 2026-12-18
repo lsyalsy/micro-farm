@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import math
 import random
+import threading
 from datetime import datetime
 
 
@@ -22,6 +23,7 @@ class PhysicsModel:
     def __init__(self, config: dict, rng: random.Random):
         self.config = config
         self.rng = rng
+        self.lock = threading.RLock()
         self._state: dict[str, float] = {}
         self._last_tick: dict[str, float] = {}
         self._last_sample: dict[str, float] = {}
@@ -36,25 +38,28 @@ class PhysicsModel:
 
     # ---------------- 状态操作 ----------------
     def set_state(self, code: str, value: float) -> bool:
-        if code not in self._state:
-            return False
-        self._state[code] = float(value)
-        self._last_tick[code] = self._last_step_ts or 0.0
-        return True
+        with self.lock:
+            if code not in self._state:
+                return False
+            self._state[code] = float(value)
+            self._last_tick[code] = self._last_step_ts or 0.0
+            return True
 
     def get_state(self, code: str) -> float | None:
-        return self._state.get(code)
+        with self.lock:
+            return self._state.get(code)
 
     def update_params(self, code: str, params: dict) -> bool:
-        if code not in self._sensor_params:
-            return False
-        for key, value in (params or {}).items():
-            if key in ("noise_std", "base", "amplitude", "period", "phase", "mean",
-                       "peak_hour", "max", "min", "sunrise", "sunset",
-                       "evaporation_per_hour", "irrigation_per_sec",
-                       "step_std", "reversion", "initial"):
-                self._sensor_params[code][key] = value
-        return True
+        with self.lock:
+            if code not in self._sensor_params:
+                return False
+            for key, value in (params or {}).items():
+                if key in ("noise_std", "base", "amplitude", "period", "phase", "mean",
+                           "peak_hour", "max", "min", "sunrise", "sunset",
+                           "evaporation_per_hour", "irrigation_per_sec",
+                           "step_std", "reversion", "initial"):
+                    self._sensor_params[code][key] = value
+            return True
 
     # ---------------- 物理积分/采样 ----------------
     def _clamp(self, sensor: dict, value: float) -> float:
@@ -69,31 +74,32 @@ class PhysicsModel:
 
     def tick(self, now_ts: float, irrigating_nodes: set[str]) -> None:
         """按虚拟时间推进需要积分的状态（目前为土壤湿度）。"""
-        dt = 0.0 if self._last_step_ts is None else max(0.0, now_ts - self._last_step_ts)
-        self._last_step_ts = now_ts
-        if dt <= 0:
-            return
-        for node in self.config.get("nodes", []):
-            irrigating = node.get("sn") in irrigating_nodes
-            for sensor in node.get("sensors", []):
-                code = sensor["code"]
-                physics = sensor.get("physics") or {}
-                model = physics.get("model", "constant")
-                if model == "soil_moisture":
-                    cur = self._state.get(code, float(physics.get("initial", 0.0)))
-                    if irrigating:
-                        rate = float(physics.get("irrigation_per_sec", 0.3))
-                    else:
-                        rate = -float(physics.get("evaporation_per_hour", 10.0)) / 3600.0
-                    cur = cur + rate * dt
-                    self._state[code] = self._clamp(sensor, cur)
-                elif model == "random_walk":
-                    cur = self._state.get(code, float(physics.get("initial", 0.0)))
-                    step = self.rng.gauss(0.0, float(physics.get("step_std", 0.05)))
-                    mean = float(physics.get("mean", physics.get("initial", cur)))
-                    k = float(physics.get("reversion", 0.0))
-                    cur = cur + step + k * (mean - cur) * min(1.0, dt)
-                    self._state[code] = self._clamp(sensor, cur)
+        with self.lock:
+            dt = 0.0 if self._last_step_ts is None else max(0.0, now_ts - self._last_step_ts)
+            self._last_step_ts = now_ts
+            if dt <= 0:
+                return
+            for node in self.config.get("nodes", []):
+                irrigating = node.get("sn") in irrigating_nodes
+                for sensor in node.get("sensors", []):
+                    code = sensor["code"]
+                    physics = sensor.get("physics") or {}
+                    model = physics.get("model", "constant")
+                    if model == "soil_moisture":
+                        cur = self._state.get(code, float(physics.get("initial", 0.0)))
+                        if irrigating:
+                            rate = float(physics.get("irrigation_per_sec", 0.3))
+                        else:
+                            rate = -float(physics.get("evaporation_per_hour", 10.0)) / 3600.0
+                        cur = cur + rate * dt
+                        self._state[code] = self._clamp(sensor, cur)
+                    elif model == "random_walk":
+                        cur = self._state.get(code, float(physics.get("initial", 0.0)))
+                        step = self.rng.gauss(0.0, float(physics.get("step_std", 0.05)))
+                        mean = float(physics.get("mean", physics.get("initial", cur)))
+                        k = float(physics.get("reversion", 0.0))
+                        cur = cur + step + k * (mean - cur) * min(1.0, dt)
+                        self._state[code] = self._clamp(sensor, cur)
 
     @staticmethod
     def _hour_fraction(dt: datetime) -> float:
@@ -133,15 +139,17 @@ class PhysicsModel:
 
     def sample(self, sensor: dict, now_dt: datetime, now_ts: float, *,
                noisy: bool = True) -> float:
-        value = self._base_value(sensor, now_dt, now_ts)
-        physics = sensor.get("physics") or {}
-        noise_std = float(physics.get("noise_std", 0.0))
-        if noisy and noise_std > 0:
-            value += self.rng.gauss(0.0, noise_std)
-        value = self._clamp(sensor, value)
-        self._last_sample[sensor["code"]] = value
-        return round(float(value), 2)
+        with self.lock:
+            value = self._base_value(sensor, now_dt, now_ts)
+            physics = sensor.get("physics") or {}
+            noise_std = float(physics.get("noise_std", 0.0))
+            if noisy and noise_std > 0:
+                value += self.rng.gauss(0.0, noise_std)
+            value = self._clamp(sensor, value)
+            self._last_sample[sensor["code"]] = value
+            return round(float(value), 2)
 
     def preview(self, sensor: dict, now_dt: datetime, now_ts: float) -> float:
         """无噪声预览值（用于本地规则判断，不消耗随机数）。"""
-        return round(float(self._clamp(sensor, self._base_value(sensor, now_dt, now_ts))), 2)
+        with self.lock:
+            return round(float(self._clamp(sensor, self._base_value(sensor, now_dt, now_ts))), 2)

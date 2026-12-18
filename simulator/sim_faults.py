@@ -6,6 +6,8 @@ import random
 import uuid
 import threading
 
+MAX_RECOVERED = 200
+
 FAULT_TYPES = (
     "node_offline",       # 节点离线：该节点停止上报心跳与遥测
     "report_delay",       # 上报延迟：报文延后 delay_sec 秒发送
@@ -73,6 +75,8 @@ class FaultManager:
                     self.recovered.append(self._copy(fault))
                     removed += 1
             self.faults = [f for f in self.faults if f["active"]]
+            if len(self.recovered) > MAX_RECOVERED:
+                del self.recovered[:-MAX_RECOVERED]
         return removed
 
     def tick(self, now: float) -> list[dict]:
@@ -89,6 +93,8 @@ class FaultManager:
                 elif fault["active"]:
                     alive.append(fault)
             self.faults = alive
+            if len(self.recovered) > MAX_RECOVERED:
+                del self.recovered[:-MAX_RECOVERED]
         return expired
 
     def active(self, fault_type: str | None = None, target: str | None = None) -> list[dict]:
@@ -133,16 +139,20 @@ class FaultManager:
     def should_drop(self, node_sn: str | None = None) -> bool:
         for fault in self.active("packet_loss", node_sn):
             params = fault["params"]
-            rate = float(params.get("loss_rate", params.get("rate", params.get("probability", 0.2))))
-            if self.rng.random() < rate:
+            rate = min(1.0, max(0.0, float(params.get("loss_rate", params.get("rate", params.get("probability", 0.2))))))
+            with self.lock:
+                roll = self.rng.random()
+            if roll < rate:
                 return True
         return False
 
     def should_duplicate(self, node_sn: str | None = None) -> bool:
         for fault in self.active("duplicate_message", node_sn):
             params = fault["params"]
-            rate = float(params.get("duplicate_rate", params.get("rate", 1.0)))
-            if self.rng.random() < rate:
+            rate = min(1.0, max(0.0, float(params.get("duplicate_rate", params.get("rate", 1.0)))))
+            with self.lock:
+                roll = self.rng.random()
+            if roll < rate:
                 return True
         return False
 
