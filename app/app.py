@@ -57,6 +57,23 @@ def fresh_cutoff(seconds: int | None = None) -> str:
     return (datetime.now() - timedelta(seconds=seconds or DATA_FRESH_SECONDS)).strftime("%Y-%m-%d %H:%M:%S")
 
 
+def screen_hls_payload(config: dict) -> dict:
+    """大屏 HLS 配置：默认 cam/cam1，可用 SCREEN_HLS_PATH 覆盖，URL 始终走同源 /hls/。"""
+    raw = str(config.get("SCREEN_HLS_PATH", "cam/cam1") or "").strip().strip("/")
+    allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+    parts = raw.split("/") if raw else []
+    if not parts or any(not part or any(ch not in allowed for ch in part) for part in parts):
+        return {"enabled": False, "path": None, "url": None,
+                "type": "application/vnd.apple.mpegurl"}
+    path = "/".join(parts)
+    return {
+        "enabled": True,
+        "path": path,
+        "url": f"/hls/{path}/index.m3u8",
+        "type": "application/vnd.apple.mpegurl",
+    }
+
+
 class MicroFarmJSONProvider(DefaultJSONProvider):
     """把 SQL Server 返回的 datetime 序列化为前端熟悉的字符串格式。"""
 
@@ -233,6 +250,7 @@ def create_app(config: dict | None = None) -> Flask:
         CAMERA_STREAM_MAX_PER_CAMERA=int(os.environ.get("CAMERA_STREAM_MAX_PER_CAMERA", "4")),
         CAMERA_SNAPSHOT_MAX_FAILURES=int(os.environ.get("CAMERA_SNAPSHOT_MAX_FAILURES", "1")),
         CAMERA_BLOCK_PRIVATE_NETWORKS=_env_bool("CAMERA_BLOCK_PRIVATE_NETWORKS", False),
+        SCREEN_HLS_PATH=os.environ.get("SCREEN_HLS_PATH", "cam/cam1"),
         PERMANENT_SESSION_LIFETIME=timedelta(hours=2),
     )
     if config:
@@ -2145,6 +2163,7 @@ def register_routes(app: Flask):
             "device": device,
             "alerts": alerts,
             "cameras": {"total": cam_total, "online": cam_online},
+            "hls": screen_hls_payload(app.config),
             "system": {
                 "stack": "采集终端通过统一 HTTP 协议接入；服务端 Flask + SQLite + gunicorn + nginx；前端原生 JS + Canvas",
                 "link": "采集终端 → HTTP 遥测与心跳 → Flask 入库；执行器轮询指令并 ACK；视频经流媒体服务/frp 或定时图片上传接入",

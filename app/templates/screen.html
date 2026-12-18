@@ -85,7 +85,16 @@
     <section class="col center">
       <section class="panel video-panel">
         <div class="panel-head"><span class="mark"></span><h2>微农园视频监控 · <span id="cameraTitle">0 路接入</span></h2><span class="muted" id="cameraSummary">摄像头 · MJPEG</span></div>
-        <div id="cameraGrid" class="video-grid"></div>
+        <div id="cameraGrid" class="video-grid">
+          <figure class="video-card hls-card" id="hlsCard" data-hls="1" hidden>
+            <video id="hlsVideo" class="hls-video" muted autoplay playsinline></video>
+            <div class="cam-offline" id="hlsOffline">
+              <span><b id="hlsOfflineTitle">加载中…</b><small id="hlsOfflineDesc">正在连接 HLS 直播</small></span>
+            </div>
+            <span class="cam-tag" id="hlsTag">HLS</span>
+            <figcaption><i></i><span id="hlsCaption">农园直播 · cam/cam1</span></figcaption>
+          </figure>
+        </div>
       </section>
 
       <section class="panel chart-panel air-panel">
@@ -178,6 +187,8 @@
   <div class="toast" id="toast"><span class="toast-dot"></span><div><b id="toastTitle">正常数据接入</b><p id="toastText">系统运行正常</p></div></div>
 </div>
 <script src="{{ static_url('vendor/bootstrap/bootstrap.bundle.min.js') }}"></script>
+<script src="{{ static_url('hls.min.js') }}"></script>
+<script src="{{ static_url('hls-cam.js') }}"></script>
 <script src="{{ static_url('screen.js') }}"></script>
 </body>
 </html>
