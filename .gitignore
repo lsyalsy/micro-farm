@@ -6,6 +6,8 @@
 !/simulator/
 !/wokwi/
 !/docs/
+!/scripts/
+!/.github/
 !/README.md
 !/LICENSE
 !/.gitignore
@@ -35,6 +37,7 @@ app/*.db
 *.db-shm
 *.db-wal
 app/data/
+app/instance/
 app/uploads/*
 !app/uploads/.gitkeep
 app/_snapshot_status.json
@@ -77,3 +80,6 @@ frps.exe
 *.7z
 *.rar
 *.mp4
+*.whl
+wheels/
+dist/
