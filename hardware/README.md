@@ -173,12 +173,14 @@ journalctl --user -u microfarm-sim -f
 
 ## 4. 平台接口
 
+> 服务端配置 `DEVICE_API_TOKEN` 后，以下设备接口需在请求头携带 `Authorization: Bearer <DEVICE_API_TOKEN>`；固件 `hardware/sensor/main.py` 顶部 `DEVICE_TOKEN` 填入同一值即可（本地演示未配置时可留空）。
+
 | 方法 | 路径 | 用途 |
 |---|---|---|
-| POST | `/api/devices/heartbeat` | 心跳，body：`node_sn`、`battery`、`rssi` |
-| POST | `/api/telemetry/batch` | 批量遥测，按 `node_sn + sensor_code + ts` 去重 |
-| GET | `/api/devices/<node_sn>/commands` | 设备轮询待执行灌溉指令 |
-| POST | `/api/devices/<node_sn>/commands/<task_id>/ack` | 回执：`running` / `done` / `failed` |
+| POST | `/api/devices/heartbeat` | 心跳，body：`node_sn`、`battery`、`rssi`（受 `DEVICE_API_TOKEN` 保护） |
+| POST | `/api/telemetry/batch` | 批量遥测，按 `node_sn + sensor_code + ts` 去重（受 `DEVICE_API_TOKEN` 保护） |
+| GET | `/api/devices/<node_sn>/commands` | 设备轮询待执行灌溉指令（受 `DEVICE_API_TOKEN` 保护） |
+| POST | `/api/devices/<node_sn>/commands/<task_id>/ack` | 回执：`running` / `done` / `failed`（受 `DEVICE_API_TOKEN` 保护） |
 | POST | `/api/device/cameras/<camera_id>/frame` | 直传 JPEG 原始字节；Header：`Authorization: Bearer <CAMERA_TOKEN>` |
 | GET | `/api/cameras/<camera_id>/latest-frame` | 读取直传摄像头最新 JPEG；`X-Camera-Online` 表示帧是否新鲜 |
 | GET | `http://<摄像头IP>:81/stream` | MJPEG 实时流 |

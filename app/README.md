@@ -1,6 +1,6 @@
 # 微农云智——微农园智慧农业管理平台（Flask 应用）
 
-本目录是“系统实现、测试和项目收尾”的可运行代码，技术栈为 **Python 3.10+ / Flask 3 / SQLite / 原生 HTML·CSS·JS·Canvas**，生产环境部署在香港云服务器（Ubuntu + gunicorn + nginx），数据库使用单文件 SQLite。
+本目录是“系统实现、测试和项目收尾”的可运行代码，技术栈为 **Python 3.10+ / Flask 3 / SQLite / 原生 HTML·CSS·JS·Canvas**，数据库使用单文件 SQLite。学校 Ubuntu 服务器部署请使用 [deploy/school-server/README.md](../deploy/school-server/README.md)；历史香港演示实例配置保留在 `app/deploy/`。
 
 ## 1. 功能范围
 
@@ -21,34 +21,32 @@
 
 ## 2. 安装与运行
 
-运行环境统一使用 Conda 的 `microfarm_env`（Python 3.14.6），数据库为 SQLite，首次启动会自动执行 `schema.sql` 建表并写入演示数据，无需安装任何数据库服务。
-
-```powershell
-cd app
-& "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pip install -r requirements.txt
-$env:DB_BACKEND="sqlite"
-& "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" app.py
-```
-
-Linux / macOS：
+数据库为 SQLite，首次启动会自动执行 `schema.sql` 建表并写入演示数据，无需安装任何数据库服务。推荐使用独立虚拟环境（Python 3.10+）：
 
 ```bash
+python3 -m venv .venv && . .venv/bin/activate
+pip install -r app/requirements.txt   # 或使用锁定版本 app/requirements.lock
 cd app
 DB_BACKEND=sqlite python app.py
 ```
 
-可用环境变量：
+Windows 也可双击根目录 `启动演示.bat` 一键启动演示。可用环境变量：
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
-| `DB_BACKEND` | 运行时设置 `sqlite` | 数据库后端（本项目使用 SQLite） |
-| `DB_PATH` | 项目目录下 `microfarm.db` | SQLite 数据库文件路径 |
+| `DB_BACKEND` | `sqlite` | 数据库后端（本项目使用 SQLite） |
+| `DB_PATH` | `app/microfarm.db` | SQLite 数据库文件路径 |
 | `PORT` | `5001` | 本地监听端口，也可用命令行参数指定 |
 | `UPLOAD_DIR` | `app/uploads` | 摄像头抓拍与病虫害图片目录 |
+| `SECRET_KEY` | 未配置时随机生成并持久化到 `instance/secret_key`（权限 600） | 会话签名密钥；生产建议在 `.env` 显式设置 |
+| `SESSION_COOKIE_HTTPONLY` / `SESSION_COOKIE_SECURE` / `SESSION_COOKIE_SAMESITE` | `1` / `0` / `Lax` | 会话 Cookie 安全项；HTTPS 下将 `SECURE` 设为 `1` |
+| `MAX_CONTENT_LENGTH` | `16777216`（16MB） | 全局请求体上限，需与 nginx `client_max_body_size` 一致 |
+| `DEVICE_API_TOKEN` | 空（本地演示不校验） | 设置后设备心跳/遥测/指令接口需携带 `Authorization: Bearer` 或 `X-Device-Token` |
 | `CAMERA_STREAM_URL` | `http://192.168.43.10/stream` | 首次建库时的默认摄像头流地址 |
 | `CAMERA_FRAME_MAX_BYTES` | `2097152` | 直传 JPEG 大小上限（2MB） |
 | `CAMERA_UPLOAD_FRESH_SECONDS` | `45` | 直传帧超过该秒数未更新则离线 |
-| `SECRET_KEY` | 课程演示默认值 | 生产环境请通过环境变量设置固定密钥 |
+| `CAMERA_BLOCK_PRIVATE_NETWORKS` | `0` | 设为 `1` 时禁止内网/回环摄像头地址（云元数据地址始终拦截） |
+| `DATA_FRESH_SECONDS` | `180` | 大屏实时数据新鲜度阈值 |
 
 首次启动后，如需注册额外的硬件节点、传感器与摄像头，执行一次（幂等，可重复执行）：
 
@@ -134,10 +132,12 @@ app/
 │   ├── favicon.svg
 │   ├── camera-offline.jpg
 │   └── video1.svg ~ video4.svg
-├── tests/
-│   ├── test_app.py       # 后端接口与功能 pytest 用例（临时 SQLite，不连接 SQL Server）
-│   ├── test_simulator.py # 模拟器配置/物理模型/故障注入/场景/双角色/传输测试
-│   └── test_protocols.py # LoRa/ZigBee/RS485/WiFi 链路适配器与混合场景测试
+├── tests/                # 151 条 pytest 用例（临时 SQLite，不依赖外部服务）
+│   ├── test_app.py       # 后端接口与功能（含跨农园隔离、摄像头直传、性能回归）
+│   ├── test_security.py  # 安全项：上传、Cookie、SSRF、设备鉴权、越权、XSS
+│   ├── test_simulator.py / test_simulator_hardening.py / test_protocols.py
+│   ├── test_hardware_pins.py / test_hls.py / test_ui_mobile.py / test_edge_systemd.py
+│   └── test_parity_features.py
 ├── tools/
 │   ├── setup_groups.py         # 双微农园分组初始化脚本
 │   └── frp/                    # frps 模板与 systemd 单元模板
@@ -152,12 +152,12 @@ app/
 
 ## 5. 运行测试
 
-```powershell
+```bash
 cd app
-& "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe" -m pytest -q tests
+TEST_DB_BACKEND=sqlite pytest -q
 ```
 
-测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 96 条用例（后端 64 条 + 模拟器 16 条 + 多协议链路 11 条 + UI/部署 5 条；Windows 上 93 通过、3 个 Unix PTY 用例跳过），覆盖登录锁定、会话、RBAC、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
+测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 **151 条**用例，Linux 下全部通过（约 1~2 分钟；部分 Unix PTY / systemd 用例在 Windows 上跳过），覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF 防护、XSS 转义、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
 
 ## 6. 主要接口
 
@@ -176,10 +176,10 @@ cd app
 | GET | `/api/export/history.csv` | 历史 CSV |
 | GET/POST | `/api/devices` | 节点列表 / 新增 |
 | GET | `/api/gateways`、`/api/sensors` | 网关、传感器台账 |
-| POST | `/api/devices/heartbeat` | 节点心跳（同时刷新网关） |
-| POST | `/api/telemetry/batch` | 节点批量上传遥测 |
-| GET | `/api/devices/<sn>/commands` | 设备轮询灌溉指令 |
-| POST | `/api/devices/<sn>/commands/<id>/ack` | 设备回执 running/done/failed |
+| POST | `/api/devices/heartbeat` | 节点心跳（同时刷新网关；配置 `DEVICE_API_TOKEN` 后需 Bearer/X-Device-Token） |
+| POST | `/api/telemetry/batch` | 节点批量上传遥测（同上鉴权） |
+| GET | `/api/devices/<sn>/commands` | 设备轮询灌溉指令（同上鉴权） |
+| POST | `/api/devices/<sn>/commands/<id>/ack` | 设备回执 running/done/failed（同上鉴权） |
 | POST | `/api/control/irrigation` | 灌溉控制（nonce 防重放） |
 | GET | `/api/irrigation/tasks` | 灌溉任务记录 |
 | GET/POST/PUT/DELETE | `/api/cameras` | 摄像头管理与状态 |

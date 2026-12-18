@@ -60,6 +60,7 @@ simulator/
      ```powershell
      set SERVER_URL=http://127.0.0.1:5001
      ```
+   - 若服务端启用了设备接口鉴权（`DEVICE_API_TOKEN`，学校服务器部署默认启用），启动前设置同名环境变量 `DEVICE_API_TOKEN`，模拟器会自动附带 `Authorization: Bearer` 请求头；也可写入 `config.yaml` 的 `transport.token`。
 2. 需要云端大屏显示本地视频时，双击 **`2-启动frp隧道.bat`**：先按 `frp/frpc.toml.example` 复制生成 `frp/frpc.toml`，填入服务器地址与 token，并把 `frpc.exe` 放到 `frp/` 目录；看到 `start proxy success` 即连通。
 3. 接入真实 ESP32-S3 摄像头时，双击 **`3-启动真实摄像头中转.bat`**，输入摄像头 IP（默认 `192.168.43.10`），本机启动 `127.0.0.1:8100` 中转服务。
 
