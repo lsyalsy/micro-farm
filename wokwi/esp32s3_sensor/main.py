@@ -50,6 +50,7 @@ HEARTBEAT_EVERY = 2
 LIGHT_MAX_LUX = 100000
 ENABLE_NETWORK = False
 SERVER_URL = "http://host.wokwi.internal:5001"   # 仅 ENABLE_NETWORK=True 且 Wokwi 私有网关时使用
+DEVICE_TOKEN = ""                                # 云端启用 DEVICE_API_TOKEN 时填写同一 Token
 DEMO_IRRIGATION_EVERY = 10                       # 每 10 轮本地演示一次继电器吸合/释放
 
 wlan = None
@@ -68,9 +69,11 @@ def post_json(path, payload):
     if not ENABLE_NETWORK or wlan is None or not wlan.isconnected():
         return None
     try:
+        headers = {"Content-Type": "application/json"}
+        if DEVICE_TOKEN:
+            headers["Authorization"] = "Bearer " + str(DEVICE_TOKEN)
         res = requests.post(SERVER_URL.rstrip("/") + path,
-                            data=json.dumps(payload),
-                            headers={"Content-Type": "application/json"})
+                            data=json.dumps(payload), headers=headers)
         try:
             if getattr(res, "status_code", 0) != 200:
                 return None
@@ -89,7 +92,8 @@ def get_json(path):
     if not ENABLE_NETWORK or wlan is None or not wlan.isconnected():
         return None
     try:
-        res = requests.get(SERVER_URL.rstrip("/") + path)
+        headers = {"Authorization": "Bearer " + str(DEVICE_TOKEN)} if DEVICE_TOKEN else {}
+        res = requests.get(SERVER_URL.rstrip("/") + path, headers=headers)
         try:
             if getattr(res, "status_code", 0) != 200:
                 return None

@@ -59,6 +59,8 @@ WIFI_PASSWORD = "your-password"
 SERVER_URL = "http://YOUR_SERVER_IP"   # 云服务器公网地址（热点直连，无需局域网）
 NODE_SN = "N-REAL"                  # SMU微农园真实节点（与工具里的模拟组 N-01 区分）
 FARM_ID = 2
+# 云端启用 DEVICE_API_TOKEN 后填写同一 Token（学校服务器默认启用；本地演示可留空）
+DEVICE_TOKEN = ""
 
 # 真实节点在 SMU微农园 下使用的传感器编号（与 Wokwi/模拟器共用 farm_core.SENSOR_CODE）
 SENSOR_CODE = farm_core.SENSOR_CODE
@@ -220,6 +222,8 @@ def connect_wifi():
 
 def _request(method, url, payload=None):
     headers = {"Content-Type": "application/json"}
+    if DEVICE_TOKEN:
+        headers["Authorization"] = "Bearer " + str(DEVICE_TOKEN)
     data = json.dumps(payload) if payload is not None else None
     try:
         return requests.request(method, url, data=data, headers=headers, timeout=HTTP_TIMEOUT)

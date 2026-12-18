@@ -52,6 +52,7 @@ DEFAULT_CONFIG = {
         "passthrough": True,
         "passthrough_timeout_sec": 4.0,
         "passthrough_prefixes": ["/api/devices/", "/api/cameras"],
+        "device_token": "",
     },
     "retry": {"base_sec": 1.0, "max_sec": 30.0, "jitter": 0.1},
     "storage": {
@@ -69,6 +70,7 @@ ENV_MAP = {
     "GATEWAY_LISTEN_PORT": ("listen", "port", int),
     "GATEWAY_CLOUD_URL": ("cloud", "base_url", str),
     "GATEWAY_CLOUD_TIMEOUT": ("cloud", "timeout_sec", float),
+    "GATEWAY_DEVICE_TOKEN": ("cloud", "device_token", str),
     "GATEWAY_SEND_INTERVAL": ("cloud", "send_interval_sec", float),
     "GATEWAY_PASSTHROUGH": ("cloud", "passthrough", bool),
     "GATEWAY_DB_PATH": ("storage", "db_path", str),
@@ -232,6 +234,8 @@ def merge_config(file_cfg: dict) -> dict:
     if not (1 <= cfg["listen"]["port"] <= 65535):
         raise SystemExit(f"listen.port 需在 1~65535 之间: {cfg['listen']['port']!r}")
     _set_cfg(cfg, "cloud", "base_url", cfg["cloud"].get("base_url", ""), str)
+    _set_cfg(cfg, "cloud", "device_token", cfg["cloud"].get("device_token") or "", str)
+    cfg["cloud"]["device_token"] = cfg["cloud"]["device_token"].strip()
     _set_cfg(cfg, "cloud", "timeout_sec", cfg["cloud"].get("timeout_sec", 5.0), float)
     cfg["cloud"]["timeout_sec"] = _positive(cfg["cloud"]["timeout_sec"], "cloud.timeout_sec")
     _set_cfg(cfg, "cloud", "send_interval_sec", cfg["cloud"].get("send_interval_sec", 0.02), float)
@@ -546,6 +550,8 @@ class Forwarder(threading.Thread):
             "X-Msg-Id": item["msg_id"],
             "X-Gateway-Seq": str(item["seq"]),
         }
+        if self.cfg["cloud"].get("device_token"):
+            headers["Authorization"] = "Bearer " + self.cfg["cloud"]["device_token"]
         req = urllib.request.Request(url, data=data, method="POST", headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
@@ -1023,6 +1029,8 @@ class GatewayHandler(BaseHTTPRequestHandler):
         }
         if method == "POST":
             headers["Content-Type"] = self.headers.get("Content-Type") or "application/json"
+        if cfg["cloud"].get("device_token"):
+            headers["Authorization"] = "Bearer " + cfg["cloud"]["device_token"]
         req = urllib.request.Request(url, data=body, method=method, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=float(cfg["cloud"]["passthrough_timeout_sec"])) as resp:

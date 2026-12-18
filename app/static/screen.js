@@ -83,8 +83,8 @@ function renderSensors(latest) {
     const stale = !!item.stale;
     return `<div class="sensor-row ${cls || ""}${stale ? " stale" : ""}" title="${stale ? "设备离线，该指标已过期（降级展示）" : ""}">
       <span class="sensor-ico"><svg><use href="#${icon}"></use></svg></span>
-      <span class="label">${item.name || key}${stale ? '<em class="stale-tag">已过期</em>' : ""}</span>
-      <span class="val">${fmt(item.value, digits)}<i>${item.unit || ""}</i></span>
+      <span class="label">${esc(item.name || key)}${stale ? '<em class="stale-tag">已过期</em>' : ""}</span>
+      <span class="val">${fmt(item.value, digits)}<i>${esc(item.unit || "")}</i></span>
     </div>`;
   }).join("");
 }
@@ -107,8 +107,8 @@ function renderAlerts(alerts, fresh = true) {
   $("alertList").innerHTML = alerts.map((a) => `
     <div class="alert-item">
       <span class="dot ${a.resolved ? "blue" : "orange"}"></span>
-      <div><b>${a.level === "info" ? "系统提示" : "告警"}</b> ${a.message}
-      <small>${a.created_at || ""}</small></div>
+      <div><b>${a.level === "info" ? "系统提示" : "告警"}</b> ${esc(a.message || "")}
+      <small>${esc(a.created_at || "")}</small></div>
     </div>`).join("");
   const latest = alerts[0];
   $("toastTitle").textContent = latest.resolved ? "正常数据接入" : "系统告警";
@@ -157,8 +157,8 @@ function cameraTile(cam) {
   tile.innerHTML = `
     <img class="cam-feed" alt="${esc(cam.name || "摄像头")}">
     <div class="cam-offline"><span><b>未连接</b><small>${hint}</small></span></div>
-    <span class="cam-tag">${cam.live ? "实时直播" : (cam.source_type === "upload" ? "定时画面" : (cam.resolution || "视频流"))}</span>
-    <figcaption><i></i>${cam.name}</figcaption>`;
+    <span class="cam-tag">${cam.live ? "实时直播" : (cam.source_type === "upload" ? "定时画面" : esc(cam.resolution || "视频流"))}</span>
+    <figcaption><i></i>${esc(cam.name || "摄像头")}</figcaption>`;
   tile.addEventListener("click", () => {
     if (tile.classList.contains("online")) {
       if (document.fullscreenElement) document.exitFullscreen();

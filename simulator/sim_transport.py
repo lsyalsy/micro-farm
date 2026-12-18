@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import struct
 import urllib.error
@@ -38,9 +39,18 @@ MAX_HTTP_RESPONSE_BYTES = 5 * 1024 * 1024
 class HttpTransport(TransportAdapter):
     name = "http"
 
-    def __init__(self, base_url: str, timeout: float = 8.0):
+    def __init__(self, base_url: str, timeout: float = 8.0, token: str = ""):
         self.base_url = base_url.rstrip("/")
         self.timeout = max(0.1, float(timeout))
+        self.token = str(token or os.environ.get("DEVICE_API_TOKEN", "") or "").strip()
+
+    def _headers(self, extra: dict | None = None) -> dict:
+        headers = {"User-Agent": "MicroFarmSim/2.0"}
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        if extra:
+            headers.update(extra)
+        return headers
 
     @staticmethod
     def _parse_response(raw: bytes):
@@ -55,7 +65,7 @@ class HttpTransport(TransportAdapter):
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         req = urllib.request.Request(
             self.base_url + path, data=data, method="POST",
-            headers={"Content-Type": "application/json", "User-Agent": "MicroFarmSim/2.0"})
+            headers=self._headers({"Content-Type": "application/json"}))
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 raw = resp.read(MAX_HTTP_RESPONSE_BYTES + 1)
@@ -76,7 +86,7 @@ class HttpTransport(TransportAdapter):
             return TransportResult(False, 0, {}, f"连接平台失败（{exc.__class__.__name__}）")
 
     def get(self, path: str) -> TransportResult:
-        req = urllib.request.Request(self.base_url + path, headers={"User-Agent": "MicroFarmSim/2.0"})
+        req = urllib.request.Request(self.base_url + path, headers=self._headers())
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
                 raw = resp.read(MAX_HTTP_RESPONSE_BYTES + 1)
@@ -182,7 +192,8 @@ def create_transport(config: dict, base_url: str | None = None) -> TransportAdap
     if cls is None:
         raise ValueError(f"不支持的传输类型：{kind}；可选 {', '.join(TRANSPORTS)}")
     if kind == "http":
-        return HttpTransport(base_url or f"http://127.0.0.1:5001", timeout)
+        return HttpTransport(base_url or f"http://127.0.0.1:5001", timeout,
+                             token=str(tcfg.get("token") or ""))
     if kind == "mqtt":
         mcfg = tcfg.get("mqtt") or {}
         return MqttTransport(

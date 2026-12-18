@@ -44,6 +44,7 @@ sampling:
 transport:
   type: http                  # http 或 mqtt（适配器接口见 sim_transport.py）
   timeout: 8
+  token: ""                   # 服务端启用 DEVICE_API_TOKEN 时填写；留空则读取同名环境变量
   mqtt:
     host: 127.0.0.1
     port: 1883

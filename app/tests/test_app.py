@@ -812,6 +812,7 @@ def test_offline_stream_fails_fast_and_releases_slot(app, client, monkeypatch):
         raise OSError("camera offline")
 
     monkeypatch.setattr("app.urllib.request.urlopen", unavailable)
+    monkeypatch.setattr("app.open_camera_url", unavailable)
     monkeypatch.setattr("app.fetch_camera_image", unavailable)
 
     res = client.get("/api/cameras/1/stream")
@@ -1088,7 +1089,7 @@ def test_history_all_merged_into_two_queries(client, monkeypatch):
     res = client.get("/api/farms/1/history/all?hours=24")
     assert res.status_code == 200
     data = res.get_json()["data"]
-    assert counts["sql"] <= 2  # 优化前 14×2=28 条 SQL
+    assert counts["sql"] <= 3  # 2 条业务聚合查询 + 1 条管理员权限校验（优化前 14×2=28 条）
     expected_metrics = set(app_mod_screen_metrics()) | {"rainfall_hourly"}
     assert set(data["series"]) == expected_metrics
     assert set(data["latest"]) == expected_metrics

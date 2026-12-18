@@ -859,7 +859,7 @@ async function loadCameraView() {
 
   $("snapshotList").innerHTML = records.length ? records.map((r) => `
     <figure title="${esc(r.created_at)}">
-      <a href="${r.image_url}" target="_blank"><img src="${r.image_url}" alt=""></a>
+      <a href="${esc(r.image_url)}" target="_blank"><img src="${esc(r.image_url)}" alt=""></a>
       <figcaption>${esc(r.camera_name)} · ${esc((r.created_at || "").slice(5, 16))}</figcaption>
     </figure>`).join("") : '<p class="muted">暂无抓拍记录</p>';
 
@@ -950,7 +950,7 @@ async function loadPestView() {
   $("pestCamera").innerHTML = '<option value="">不使用摄像头</option>' + options;
   $("pestReports").innerHTML = reports.length ? reports.map((r) => `
     <div class="report-item">
-      <a href="${r.image_url}" target="_blank"><img src="${r.image_url}" alt=""></a>
+      <a href="${esc(r.image_url)}" target="_blank"><img src="${esc(r.image_url)}" alt=""></a>
       <div><b>${esc(r.pest_type)} · 置信度 ${fmt(r.confidence, 2)}</b>
       <small>严重度 ${r.severity} · ${esc(r.camera_name || "手动上传")} · ${esc(r.created_at || "")}</small>
       <small>${esc(r.suggestion || "")}</small></div>
@@ -964,7 +964,7 @@ async function analyzePest(file, cameraId) {
   const r = await api("/api/pest/analyze", { method: "POST", body: form });
   $("pestResult").textContent =
     `识别结果：${r.pest_type}，严重度 ${r.severity}，置信度 ${r.confidence}`;
-  $("pestPreview").innerHTML = `<img src="${r.image_url}" alt="">`;
+  $("pestPreview").innerHTML = `<img src="${esc(r.image_url)}" alt="">`;
   toast("识别完成");
   await loadPestView();
 }

@@ -238,3 +238,164 @@ def db_insert_camera(app, stream_url: str) -> int:
         return cam_id
     finally:
         con.close()
+
+
+def test_device_api_token_auth_when_configured(app, client):
+    app.config["DEVICE_API_TOKEN"] = "device-secret-token"
+    hb = {"node_sn": "N-01", "battery": 80, "rssi": -50}
+    assert client.post("/api/devices/heartbeat", json=hb).status_code == 401
+    wrong = client.post("/api/devices/heartbeat", json=hb,
+                        headers={"Authorization": "Bearer wrong"})
+    assert wrong.status_code == 401 and wrong.get_json()["code"] == 40103
+    ok_bearer = client.post("/api/devices/heartbeat", json=hb,
+                            headers={"Authorization": "Bearer device-secret-token"})
+    assert ok_bearer.status_code == 200
+    ok_header = client.post("/api/devices/heartbeat", json=hb,
+                            headers={"X-Device-Token": "device-secret-token"})
+    assert ok_header.status_code == 200
+
+    payload = {"node_sn": "N-01", "measurements": [{"sensor_code": "S-01", "value": 21.5}]}
+    assert client.post("/api/telemetry/batch", json=payload).status_code == 401
+    assert client.post("/api/telemetry/batch", json=payload,
+                       headers={"X-Device-Token": "device-secret-token"}).status_code == 200
+    assert client.get("/api/devices/N-01/commands").status_code == 401
+    assert client.get("/api/devices/N-01/commands",
+                      headers={"Authorization": "Bearer device-secret-token"}).status_code == 200
+    ack = client.post("/api/devices/N-01/commands/999/ack", json={"status": "done"})
+    assert ack.status_code == 401
+
+
+def test_private_farm_cross_tenant_access_denied(app, client):
+    import db as dbx
+    con = dbx.connect(app.config)
+    try:
+        manager_id = con.execute("SELECT user_id FROM sys_user WHERE username='manager'").fetchone()[0]
+        farm_id = con.insert(
+            "INSERT INTO farm (farm_code, name, longitude, latitude, owner_id, is_public, status) "
+            "VALUES ('F-PRIVATE', '私有农园', 104.0, 30.0, ?, 0, 1)", (manager_id,))
+        gw = con.insert("INSERT INTO gateway (gateway_sn, model, status, farm_id) "
+                        "VALUES ('GW-PRIVATE', 'TEST', 1, ?)", (farm_id,))
+        node = con.insert("INSERT INTO sensor_node (node_sn, node_type, location, status, gateway_id, farm_id) "
+                          "VALUES ('N-PRIVATE', 'test', '私有区', 1, ?, ?)", (gw, farm_id))
+        sensor = con.insert("INSERT INTO sensor (sensor_code, measure_type, unit, range_min, range_max, "
+                            "period_min, status, node_id) VALUES ('S-PRIVATE', 'air_temperature', '℃', "
+                            "-10, 50, 5, 1, ?)", (node,))
+        ts = app_mod.now_iso()
+        con.execute("INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+                    "VALUES ('priv-reading', ?, ?, ?, ?, 25.0, '℃', 0)", (sensor, node, farm_id, ts))
+        con.insert("INSERT INTO alarm (farm_id, node_id, alarm_type, level, current_value, status, message) "
+                   "VALUES (?, ?, 'PRIVATE_ALARM', 2, 25, 0, '私有告警')", (farm_id, node))
+        cam_id = con.insert("INSERT INTO camera (farm_id, name, stream_url, resolution, status) "
+                            "VALUES (?, '私有摄像头', 'http://192.168.43.99/stream', 'TEST', 0)", (farm_id,))
+        con.commit()
+    finally:
+        con.close()
+
+    anon = app.test_client()
+    assert anon.get(f"/api/screen/dashboard?farm_id={farm_id}").status_code == 403
+    assert anon.get(f"/api/cameras/{cam_id}").status_code == 403
+    assert anon.get(f"/api/cameras?farm_id={farm_id}").status_code == 403
+
+    grower = app.test_client()
+    login(grower, "grower", "grower123")
+    assert grower.get(f"/api/farms/{farm_id}/dashboard").status_code == 403
+    assert grower.get(f"/api/farms/{farm_id}/history").status_code == 403
+    assert grower.get(f"/api/farms/{farm_id}/history/all").status_code == 403
+    assert grower.get(f"/api/export/history.csv?farm_id={farm_id}").status_code == 403
+    assert grower.get(f"/api/export/alarms.csv?farm_id={farm_id}").status_code == 403
+    assert grower.get(f"/api/alarms?farm_id={farm_id}").status_code == 403
+    assert grower.get(f"/api/cameras?farm_id={farm_id}").status_code == 403
+    assert grower.get(f"/api/devices?farm_id={farm_id}").status_code == 403
+    assert grower.get(f"/api/gateways?farm_id={farm_id}").status_code == 403
+    # 未指定 farm_id 的列表只能看到公开/自有园区，不含私有农园
+    nodes = grower.get("/api/devices").get_json()["data"]
+    assert all(n["node_sn"] != "N-PRIVATE" for n in nodes)
+    alarms = grower.get("/api/alarms").get_json()["data"]
+    assert all(a["alarm_type"] != "PRIVATE_ALARM" for a in alarms)
+    cams = grower.get("/api/cameras").get_json()["data"]
+    assert all(c["camera_id"] != cam_id for c in cams)
+
+    # 所有者 manager 可读，但另一名有 device:edit 的用户不能改其私有摄像头
+    manager = app.test_client()
+    login(manager, "manager", "manager123")
+    assert manager.get(f"/api/farms/{farm_id}/dashboard").status_code == 200
+    assert manager.get(f"/api/farms/{farm_id}/history").status_code == 200
+
+    admin = app.test_client()
+    login(admin)
+    admin_farm = admin.post("/api/farms", json={"name": "管理员私有园", "longitude": 104,
+                                                 "latitude": 30}).get_json()["data"]["farm_id"]
+    con = dbx.connect(app.config)
+    try:
+        con.execute("UPDATE farm SET is_public=0 WHERE farm_id=?", (admin_farm,))
+        admin_cam = con.insert(
+            "INSERT INTO camera (farm_id, name, stream_url, resolution, status) "
+            "VALUES (?, '管理员私有摄像头', 'http://192.168.43.98/stream', 'TEST', 0)", (admin_farm,))
+        con.commit()
+    finally:
+        con.close()
+    assert manager.put(f"/api/cameras/{admin_cam}", json={"name": "越权改名"}).status_code == 403
+    assert manager.post("/api/cameras", json={"farm_id": admin_farm, "name": "越权新增",
+                                              "stream_url": "192.168.43.97"}).status_code == 403
+    assert manager.delete(f"/api/cameras/{admin_cam}").status_code == 403
+    assert manager.get(f"/api/screen/dashboard?farm_id={admin_farm}").status_code == 403
+    assert admin.get(f"/api/screen/dashboard?farm_id={admin_farm}").status_code == 200
+
+
+def test_uploads_require_login(app, client):
+    upload_dir = Path(app.config["UPLOAD_DIR"])
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    (upload_dir / "sample.jpg").write_bytes(b"\xff\xd8\xff\xe0demo")
+    anon = app.test_client()
+    assert anon.get("/uploads/sample.jpg").status_code == 401
+    login(client)
+    res = client.get("/uploads/sample.jpg")
+    assert res.status_code == 200 and res.data == b"\xff\xd8\xff\xe0demo"
+
+
+def test_camera_ssrf_redirect_is_blocked(app, client, monkeypatch):
+    from http.server import BaseHTTPRequestHandler, HTTPServer
+    import threading
+
+    hits = []
+
+    class RedirectHandler(BaseHTTPRequestHandler):
+        def log_message(self, fmt, *args):
+            return
+
+        def do_GET(self):
+            hits.append(self.path)
+            self.send_response(302)
+            self.send_header("Location", "http://169.254.169.254/latest/meta-data/")
+            self.end_headers()
+
+    server = HTTPServer(("127.0.0.1", 0), RedirectHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/stream"
+        import db as dbx
+        con = dbx.connect(app.config)
+        try:
+            camera = con.execute("SELECT * FROM camera WHERE camera_id=1").fetchone()
+        finally:
+            con.close()
+        camera = dict(camera)
+        camera["stream_url"] = url
+        with pytest.raises(Exception):
+            app_mod.fetch_camera_image(camera, timeout=2)
+        assert len(hits) == 1
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_frontend_escapes_dynamic_fields():
+    root = Path(__file__).resolve().parents[2]
+    screen_js = (root / "app" / "static" / "screen.js").read_text(encoding="utf-8")
+    assert "esc(a.message" in screen_js
+    assert "${a.message}" not in screen_js
+    assert "${cam.name}" not in screen_js
+    assert "esc(cam.name" in screen_js
+    ops_html = (root / "app" / "templates" / "ops.html").read_text(encoding="utf-8")
+    assert "esc(r.detail" in ops_html and "esc(n.title)" in ops_html

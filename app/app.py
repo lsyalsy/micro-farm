@@ -259,6 +259,7 @@ def create_app(config: dict | None = None) -> Flask:
         CAMERA_SNAPSHOT_MAX_FAILURES=int(os.environ.get("CAMERA_SNAPSHOT_MAX_FAILURES", "1")),
         CAMERA_BLOCK_PRIVATE_NETWORKS=_env_bool("CAMERA_BLOCK_PRIVATE_NETWORKS", False),
         SCREEN_HLS_PATH=os.environ.get("SCREEN_HLS_PATH", "cam/cam1"),
+        DEVICE_API_TOKEN=os.environ.get("DEVICE_API_TOKEN", ""),
         PERMANENT_SESSION_LIFETIME=timedelta(hours=2),
     )
     if config:
@@ -598,6 +599,26 @@ def camera_capture_url(stream_url: str, *, block_private: bool | None = None) ->
         port = None
     netloc = parsed.hostname if not port else f"{parsed.hostname}:{port}"
     return urlunparse((parsed.scheme or "http", netloc, "/capture", "", "", ""))
+
+
+class _NoRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """摄像头请求禁止跟随重定向，避免合法地址 302 跳转到云元数据或内网。"""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_CAMERA_OPENER = urllib.request.build_opener(_NoRedirectHandler)
+
+
+def open_camera_url(req: urllib.request.Request, timeout: float):
+    """统一打开摄像头地址：每次请求重新校验主机，并禁止重定向。"""
+    url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+    parsed = urlparse(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        raise ValueError("视频流地址格式不正确")
+    validate_camera_host(parsed.hostname)
+    return _CAMERA_OPENER.open(req, timeout=timeout)
 
 
 def probe_camera(stream_url: str, timeout: float = 0.8) -> bool:
@@ -1045,6 +1066,101 @@ def has_permission(code: str) -> bool:
     return "*" in perms or code in perms
 
 
+def is_admin_user() -> bool:
+    uid = session.get("user_id")
+    if not uid:
+        return False
+    cached = getattr(g, "_is_admin", None)
+    if cached is not None:
+        return cached
+    row = query_one(
+        "SELECT 1 FROM sys_user_role ur "
+        "JOIN sys_role r ON r.role_id=ur.role_id "
+        "LEFT JOIN sys_role_permission rp ON rp.role_id=r.role_id "
+        "LEFT JOIN sys_permission p ON p.permission_id=rp.permission_id "
+        "WHERE ur.user_id=? AND (r.role_code='ADMIN' OR p.code='user:manage') LIMIT 1", (uid,))
+    g._is_admin = bool(row)
+    return g._is_admin
+
+
+def can_read_farm(farm: dbx.Row) -> bool:
+    """管理员、园区所有者或公开园区可读。"""
+    if is_admin_user():
+        return True
+    uid = session.get("user_id")
+    if uid and farm["owner_id"] == uid:
+        return True
+    return bool(farm["is_public"])
+
+
+def can_manage_farm(farm: dbx.Row) -> bool:
+    if is_admin_user():
+        return True
+    uid = session.get("user_id")
+    return bool(uid and farm["owner_id"] == uid)
+
+
+def require_farm_read(farm_id: int):
+    farm = query_one("SELECT * FROM farm WHERE farm_id=? AND status=1", (farm_id,))
+    if not farm:
+        return None, fail(40401, "园区不存在", 404)
+    if not can_read_farm(farm):
+        return None, fail(40301, "无权访问该园区", 403)
+    return farm, None
+
+
+def require_farm_manage(farm_id: int):
+    farm, err = require_farm_read(farm_id)
+    if err:
+        return None, err
+    if not can_manage_farm(farm):
+        return None, fail(40301, "无权操作该园区", 403)
+    return farm, None
+
+
+def accessible_farm_ids() -> list[int] | None:
+    """管理员返回 None 表示不限园区；其他用户返回可读园区 ID 列表。"""
+    if is_admin_user():
+        return None
+    rows = query("SELECT farm_id FROM farm WHERE status=1 AND (owner_id=? OR is_public=1)",
+                 (session.get("user_id"),))
+    return [r["farm_id"] for r in rows]
+
+
+def readable_farm_clause(column: str) -> tuple[str, tuple]:
+    ids = accessible_farm_ids()
+    if ids is None:
+        return "", ()
+    if not ids:
+        return " AND 1=0", ()
+    placeholders = ",".join("?" for _ in ids)
+    return f" AND {column} IN ({placeholders})", tuple(ids)
+
+
+def scoped_farm_clause(column: str, farm_id: int | None):
+    """列表/导出接口的园区过滤：显式 farm_id 时校验可读，未指定时按可读范围过滤。"""
+    if farm_id is not None:
+        _, err = require_farm_read(farm_id)
+        if err:
+            return "", (), err
+        return f" AND {column}=?", (farm_id,), None
+    sql, args = readable_farm_clause(column)
+    return sql, args, None
+
+
+def device_auth_failed():
+    """配置 DEVICE_API_TOKEN 后，设备接口必须携带 Bearer 或 X-Device-Token。"""
+    expected = str(current_app.config.get("DEVICE_API_TOKEN") or "").strip()
+    if not expected:
+        return None
+    auth = request.headers.get("Authorization", "")
+    token = auth[7:].strip() if auth.lower().startswith("bearer ") else \
+        request.headers.get("X-Device-Token", "").strip()
+    if not token or not hmac.compare_digest(token, expected):
+        return fail(40103, "设备 Token 无效", 401)
+    return None
+
+
 def require_permission(code: str):
     def deco(fn):
         @wraps(fn)
@@ -1344,7 +1460,7 @@ def fetch_camera_image(camera: dbx.Row, timeout: float = 6) -> tuple[bytes, str]
         raise ValueError("摄像头未配置")
     url = camera_capture_url(camera["stream_url"])
     req = urllib.request.Request(url, headers={"User-Agent": "MicroFarm/1.0"})
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
+    with open_camera_url(req, timeout=timeout) as resp:
         data = resp.read()
         ctype = resp.headers.get_content_type() or "image/jpeg"
     if not data:
@@ -1686,7 +1802,7 @@ def register_routes(app: Flask):
             return fail(42201, "经纬度或面积格式不正确", 422)
         if not name or not (-180 <= lon <= 180) or not (-90 <= lat <= 90):
             return fail(42201, "园区名称或经纬度不合法", 422)
-        owner_id = int(body.get("owner_id") or session["user_id"])
+        owner_id = session["user_id"] if not is_admin_user() else int(body.get("owner_id") or session["user_id"])
         if query_one("SELECT 1 FROM farm WHERE owner_id=? AND name=?", (owner_id, name)):
             return fail(40901, "同一所有者下园区名称重复", 409)
         farm_id = execute(
@@ -1762,21 +1878,24 @@ def register_routes(app: Flask):
     def api_dashboard(farm_id):
         farm = None
         if farm_id > 0:
-            farm = query_one("SELECT * FROM farm WHERE farm_id=? AND status=1", (farm_id,))
-            if not farm:
-                return fail(40401, "园区不存在", 404)
-            if not has_permission("user:manage") and farm["owner_id"] != session["user_id"] and not farm["is_public"]:
-                return fail(40301, "无权查看该园区", 403)
+            farm, err = require_farm_read(farm_id)
+            if err:
+                return err
+            latest_sql, latest_args = " AND r.farm_id=?", (farm_id,)
+            node_sql, node_args = " AND farm_id=?", (farm_id,)
+            alarm_sql, alarm_args = " AND a.farm_id=?", (farm_id,)
+            open_sql, open_args = " AND farm_id=?", (farm_id,)
+        else:
+            latest_sql, latest_args = readable_farm_clause("r.farm_id")
+            node_sql, node_args = readable_farm_clause("farm_id")
+            alarm_sql, alarm_args = readable_farm_clause("a.farm_id")
+            open_sql, open_args = readable_farm_clause("farm_id")
         cutoff = fresh_cutoff()
-        farm_sql = " AND r.farm_id=?" if farm_id > 0 else ""
-        farm_args = (farm_id,) if farm_id > 0 else ()
         latest = query(
             "SELECT s.measure_type, r.value, r.unit, r.ts FROM reading r "
             "JOIN sensor s ON s.sensor_id=r.sensor_id "
-            "WHERE r.quality<>2 AND r.ts>=?" + farm_sql + " AND r.ts=(SELECT MAX(ts) FROM reading r2 "
-            "WHERE r2.sensor_id=r.sensor_id) ORDER BY s.sensor_id", (cutoff, *farm_args))
-        node_sql = " AND farm_id=?" if farm_id > 0 else ""
-        node_args = (farm_id,) if farm_id > 0 else ()
+            "WHERE r.quality<>2 AND r.ts>=?" + latest_sql + " AND r.ts=(SELECT MAX(ts) FROM reading r2 "
+            "WHERE r2.sensor_id=r.sensor_id) ORDER BY s.sensor_id", (cutoff, *latest_args))
         nodes = query(
             "SELECT node_id, node_sn, node_type, location, status, battery, rssi, "
             "last_heartbeat, gateway_id, farm_id FROM sensor_node WHERE 1=1" + node_sql +
@@ -1797,16 +1916,14 @@ def register_routes(app: Flask):
             item["status"] = effective_status
             item["online"] = bool(is_online)
             node_list.append(item)
-        alarm_sql = " AND a.farm_id=?" if farm_id > 0 else ""
         alarms = query("SELECT a.*, n.node_sn FROM alarm a LEFT JOIN sensor_node n ON n.node_id=a.node_id "
-                       "WHERE 1=1" + alarm_sql + " ORDER BY a.created_at DESC LIMIT 8", node_args)
-        open_sql = " AND farm_id=?" if farm_id > 0 else ""
+                       "WHERE 1=1" + alarm_sql + " ORDER BY a.created_at DESC LIMIT 8", alarm_args)
         return ok({"farm": dict(farm) if farm else {"farm_id": 0, "name": "微农园"},
                    "latest": [dict(r) for r in latest],
                    "online": node_map.get(1, 0), "offline": node_map.get(2, 0),
                    "total_nodes": sum(node_map.values()),
                    "open_alarms": query_one("SELECT COUNT(*) AS c FROM alarm WHERE status=0" + open_sql,
-                                            node_args)["c"],
+                                            open_args)["c"],
                    "nodes": node_list,
                    "alarms": [dict(r) for r in alarms]})
 
@@ -1825,8 +1942,15 @@ def register_routes(app: Flask):
             bucket = "substr(r.ts, 1, 13)"
         else:
             bucket = "substr(r.ts, 1, 10)"
-        farm_sql = " AND r.farm_id=?" if farm_id > 0 else ""
-        farm_args = [farm_id] if farm_id > 0 else []
+        if farm_id > 0:
+            if not is_admin_user():
+                _, err = require_farm_read(farm_id)
+                if err:
+                    return err
+            farm_sql, farm_args = " AND r.farm_id=?", [farm_id]
+        else:
+            farm_sql, farm_args = readable_farm_clause("r.farm_id")
+            farm_args = list(farm_args)
         rows = query(
             f"SELECT MIN(r.ts) AS ts, ROUND(AVG(r.value),2) AS value FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
             f"WHERE s.measure_type=? AND r.ts>=? AND r.quality<>2{farm_sql} "
@@ -1858,8 +1982,15 @@ def register_routes(app: Flask):
         metrics["rainfall_hourly"] = ("小时降雨", "mm")
         metric_names = list(metrics.keys())
         placeholders = ",".join("?" for _ in metric_names)
-        farm_sql = " AND r.farm_id=?" if farm_id > 0 else ""
-        farm_args = [farm_id] if farm_id > 0 else []
+        if farm_id > 0:
+            if not is_admin_user():
+                _, err = require_farm_read(farm_id)
+                if err:
+                    return err
+            farm_sql, farm_args = " AND r.farm_id=?", [farm_id]
+        else:
+            farm_sql, farm_args = readable_farm_clause("r.farm_id")
+            farm_args = list(farm_args)
         # 1 条聚合查询取全部指标序列，1 条窗口查询取全部指标最新值（合并原 13/14×2 次 N+1）
         agg_rows = query(
             f"SELECT s.measure_type AS metric, MIN(r.ts) AS ts, ROUND(AVG(r.value),2) AS value "
@@ -1908,8 +2039,10 @@ def register_routes(app: Flask):
         metric = request.args.get("metric", "soil_moisture")
         hours = min(max(request.args.get("hours", 24, type=int), 1), 720)
         since = (datetime.now() - timedelta(hours=hours)).isoformat(sep=" ")
-        farm_sql = " AND r.farm_id=?" if farm_id is not None else ""
-        farm_args = [farm_id] if farm_id is not None else []
+        farm_sql, farm_args, err = scoped_farm_clause("r.farm_id", farm_id)
+        if err:
+            return err
+        farm_args = list(farm_args)
         rows = query(
             "SELECT MIN(r.ts), ROUND(AVG(r.value),2), s.unit FROM reading r "
             "JOIN sensor s ON s.sensor_id=r.sensor_id "
@@ -1923,11 +2056,12 @@ def register_routes(app: Flask):
     @require_permission("data:export")
     def export_alarms_csv():
         farm_id = optional_farm_id()
-        farm_sql = " AND a.farm_id=?" if farm_id is not None else ""
+        farm_sql, farm_args, err = scoped_farm_clause("a.farm_id", farm_id)
+        if err:
+            return err
         rows = query("SELECT a.created_at, a.alarm_type, a.level, a.current_value, a.status, a.message, n.node_sn "
                      "FROM alarm a LEFT JOIN sensor_node n ON n.node_id=a.node_id "
-                     f"WHERE 1=1{farm_sql} ORDER BY a.created_at DESC LIMIT 1000",
-                     (farm_id,) if farm_id is not None else ())
+                     f"WHERE 1=1{farm_sql} ORDER BY a.created_at DESC LIMIT 1000", farm_args)
         return csv_response("alarms.csv", ["时间", "类型", "等级", "当前值", "状态", "内容", "节点"],
                             [[r[0], r[1], r[2], r[3], "待处理" if r[4] == 0 else ("已确认" if r[4] == 1 else "已关闭"),
                               r[5], r[6]] for r in rows])
@@ -2019,10 +2153,19 @@ def register_routes(app: Flask):
         return ok([dict(r) for r in rows])
 
     def screen_camera_rows():
-        """大屏统一视频：Computer 农园摄像头 + 开发板与 USB 等全部上传摄像头（单次查询）。"""
+        """大屏统一视频：公开农园的 Computer 摄像头与全部上传摄像头（单次查询）。"""
         return query(
-            "SELECT * FROM camera WHERE farm_id=1 OR (farm_id=2 AND source_type='upload') "
+            "SELECT * FROM camera WHERE (farm_id=1 OR source_type='upload') "
+            "AND farm_id IN (SELECT farm_id FROM farm WHERE status=1 AND is_public=1) "
             "ORDER BY CASE WHEN farm_id=1 THEN 0 ELSE 1 END, camera_id")
+
+    def camera_readable(camera: dbx.Row) -> bool:
+        farm = query_one("SELECT * FROM farm WHERE farm_id=? AND status=1", (camera["farm_id"],))
+        if not farm:
+            return False
+        if farm["is_public"]:
+            return True
+        return bool(session.get("user_id")) and can_read_farm(farm)
 
     @app.get("/api/screen/dashboard")
     def api_screen_dashboard():
@@ -2039,9 +2182,12 @@ def register_routes(app: Flask):
         public_farms = "SELECT farm_id FROM farm WHERE status=1 AND is_public=1"
         farm = None
         if farm_id is not None:
-            farm = query_one("SELECT farm_id, name FROM farm WHERE farm_id=? AND status=1", (farm_id,))
+            farm = query_one("SELECT farm_id, name, owner_id, is_public FROM farm WHERE farm_id=? AND status=1",
+                             (farm_id,))
             if not farm:
                 return fail(40401, "微农园不存在", 404)
+            if not farm["is_public"] and not (session.get("user_id") and can_read_farm(farm)):
+                return fail(40301, "无权查看该微农园", 403)
             farm_scope = " AND farm_id=?"
             farm_args = (farm_id,)
             preferred_id = None
@@ -2229,8 +2375,11 @@ def register_routes(app: Flask):
 
     # ---------------- 摄像头与视频
     @app.get("/uploads/<path:filename>")
+    @login_required
     def uploaded_file(filename):
-        return send_from_directory(app.config["UPLOAD_DIR"], filename)
+        resp = send_from_directory(app.config["UPLOAD_DIR"], filename)
+        resp.headers["Cache-Control"] = "private, max-age=0, no-store"
+        return resp
 
     @app.get("/api/cameras")
     def api_cameras():
@@ -2250,6 +2399,9 @@ def register_routes(app: Flask):
                 "SELECT * FROM camera WHERE farm_id IN "
                 "(SELECT farm_id FROM farm WHERE status=1 AND is_public=1) ORDER BY camera_id")
         else:
+            _, err = require_farm_read(farm_id)
+            if err:
+                return err
             rows = query("SELECT * FROM camera WHERE farm_id=? ORDER BY camera_id", (farm_id,))
         include_url = bool(session.get("user_id")) and has_permission("video:view")
         live_statuses = async_live_statuses()
@@ -2262,6 +2414,8 @@ def register_routes(app: Flask):
         camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
         if not camera:
             return fail(40401, "摄像头不存在", 404)
+        if not camera_readable(camera):
+            return fail(40301, "无权访问该摄像头", 403)
         include_url = bool(session.get("user_id")) and has_permission("video:view")
         statuses = async_live_statuses()
         status_map = camera_status_map([camera], statuses)
@@ -2273,6 +2427,8 @@ def register_routes(app: Flask):
         camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
         if not camera or camera_source_type(camera) != "upload":
             return fail(40401, "直传摄像头不存在", 404)
+        if not camera_readable(camera):
+            return fail(40301, "无权访问该摄像头", 403)
         try:
             data = latest_camera_frame_path(camera_id).read_bytes()
         except OSError:
@@ -2465,6 +2621,8 @@ def register_routes(app: Flask):
         camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
         if not camera:
             return fail(40401, "摄像头不存在", 404)
+        if not camera_readable(camera):
+            return fail(40301, "无权访问该摄像头", 403)
         if camera_source_type(camera) == "upload":
             if not camera_live_active(camera_id):
                 return fail(40401, "推流未连接；请使用最新帧接口", 404)
@@ -2495,8 +2653,11 @@ def register_routes(app: Flask):
             return resp
         if not camera["stream_url"]:
             return fail(40401, "摄像头未配置视频流", 404)
+        parsed_stream = urlparse(camera["stream_url"])
+        if parsed_stream.scheme not in ("http", "https"):
+            return fail(42201, "视频流地址格式不正确", 422)
         try:
-            validate_camera_host(urlparse(camera["stream_url"]).hostname)
+            validate_camera_host(parsed_stream.hostname)
         except ValueError as exc:
             return fail(42201, str(exc), 422)
 
@@ -2507,7 +2668,7 @@ def register_routes(app: Flask):
 
         req = urllib.request.Request(camera["stream_url"], headers={"User-Agent": "MicroFarm/1.0"})
         try:
-            upstream = urllib.request.urlopen(req, timeout=4)
+            upstream = open_camera_url(req, timeout=4)
         except (urllib.error.URLError, OSError, ValueError):
             # 先确认抓拍仍可用；离线时立即结束，不能无限重试并占住工作线程。
             try:
@@ -2573,7 +2734,9 @@ def register_routes(app: Flask):
             app.logger.warning("摄像头抓拍失败 camera_id=%s: %s", camera_id, exc)
             execute("UPDATE camera SET status=0 WHERE camera_id=?", (camera_id,))
             return fail(50301, "抓拍失败，摄像头暂不可用", 503)
-        ext = ".png" if "png" in ctype else ".jpg"
+        ext = detect_image_extension(data)
+        if not ext:
+            return fail(42201, "摄像头返回的不是有效 JPG/PNG 图像", 422)
         filename = random_upload_name(f"camera_{camera_id}_", ext)
         (Path(app.config["UPLOAD_DIR"]) / filename).write_bytes(data)
         ts = now_iso()
@@ -2633,7 +2796,13 @@ def register_routes(app: Flask):
             ip = urlparse(stream_url).hostname or ""
             resolution = body.get("resolution") or ("QVGA 320×240" if stream_url else "未接入")
             status = 0 if stream_url else 2
-        farm_id = int(body.get("farm_id") or 1)
+        try:
+            farm_id = int(body.get("farm_id") or 1)
+        except (TypeError, ValueError):
+            return fail(42201, "farm_id 必须是整数", 422)
+        _, err = require_farm_manage(farm_id)
+        if err:
+            return err
         camera_id = execute(
             "INSERT INTO camera (farm_id, name, ip, stream_url, resolution, status, source_type, "
             "device_token_hash) VALUES (?,?,?,?,?,?,?,?)",
@@ -2653,6 +2822,9 @@ def register_routes(app: Flask):
         camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
         if not camera:
             return fail(40401, "摄像头不存在", 404)
+        _, err = require_farm_manage(camera["farm_id"])
+        if err:
+            return err
         body = request.get_json(silent=True) or {}
         name = (body.get("name") or camera["name"]).strip()
         previous_type = camera_source_type(camera)
@@ -2712,6 +2884,9 @@ def register_routes(app: Flask):
         camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
         if not camera:
             return fail(40401, "摄像头不存在", 404)
+        _, err = require_farm_manage(camera["farm_id"])
+        if err:
+            return err
         if camera_source_type(camera) != "upload":
             return fail(42201, "只有 ESP32 直传摄像头需要 Token", 422)
         token = new_camera_token()
@@ -2727,6 +2902,9 @@ def register_routes(app: Flask):
         camera = query_one("SELECT * FROM camera WHERE camera_id=?", (camera_id,))
         if not camera:
             return fail(40401, "摄像头不存在", 404)
+        _, err = require_farm_manage(camera["farm_id"])
+        if err:
+            return err
         execute("DELETE FROM camera WHERE camera_id=?", (camera_id,))
         if camera_source_type(camera) == "upload":
             try:
@@ -2742,11 +2920,12 @@ def register_routes(app: Flask):
     def api_devices():
         mark_stale_devices_offline()
         farm_id = optional_farm_id()
-        farm_sql = " AND n.farm_id=?" if farm_id is not None else ""
+        farm_sql, farm_args, err = scoped_farm_clause("n.farm_id", farm_id)
+        if err:
+            return err
         rows = query("SELECT n.*, g.gateway_sn, g.status AS gateway_status FROM sensor_node n "
                      "JOIN gateway g ON g.gateway_id=n.gateway_id "
-                     "WHERE 1=1" + farm_sql + " ORDER BY n.node_id",
-                     (farm_id,) if farm_id is not None else ())
+                     "WHERE 1=1" + farm_sql + " ORDER BY n.node_id", farm_args)
         return ok([dict(r) for r in rows])
 
     @app.get("/api/gateways")
@@ -2754,9 +2933,10 @@ def register_routes(app: Flask):
     def api_gateways():
         mark_stale_devices_offline()
         farm_id = optional_farm_id()
-        farm_sql = " AND farm_id=?" if farm_id is not None else ""
-        rows = query("SELECT * FROM gateway WHERE 1=1" + farm_sql + " ORDER BY gateway_id",
-                     (farm_id,) if farm_id is not None else ())
+        farm_sql, farm_args, err = scoped_farm_clause("farm_id", farm_id)
+        if err:
+            return err
+        rows = query("SELECT * FROM gateway WHERE 1=1" + farm_sql + " ORDER BY gateway_id", farm_args)
         return ok([dict(r) for r in rows])
 
     @app.post("/api/gateways")
@@ -2770,8 +2950,9 @@ def register_routes(app: Flask):
             farm_id = int(body.get("farm_id") or 1)
         except (TypeError, ValueError):
             return fail(42201, "farm_id 必须是整数", 422)
-        if not query_one("SELECT 1 FROM farm WHERE farm_id=? AND status=1", (farm_id,)):
-            return fail(40401, "园区不存在", 404)
+        _, err = require_farm_manage(farm_id)
+        if err:
+            return err
         if query_one("SELECT 1 FROM gateway WHERE gateway_sn=?", (sn,)):
             return fail(40901, "网关编号已存在", 409)
         gateway_id = execute(
@@ -2788,6 +2969,9 @@ def register_routes(app: Flask):
         gateway = query_one("SELECT * FROM gateway WHERE gateway_id=?", (gateway_id,))
         if not gateway:
             return fail(40401, "网关不存在", 404)
+        _, err = require_farm_manage(gateway["farm_id"])
+        if err:
+            return err
         body = request.get_json(silent=True) or {}
         status = int(body.get("status", gateway["status"]))
         if status not in (0, 1, 2):
@@ -2806,6 +2990,9 @@ def register_routes(app: Flask):
         gateway = query_one("SELECT * FROM gateway WHERE gateway_id=?", (gateway_id,))
         if not gateway:
             return fail(40401, "网关不存在", 404)
+        _, err = require_farm_manage(gateway["farm_id"])
+        if err:
+            return err
         nodes = query_one("SELECT COUNT(*) AS c FROM sensor_node WHERE gateway_id=?", (gateway_id,))["c"]
         if nodes:
             return fail(40901, "网关下仍有节点，无法删除", 409)
@@ -2821,9 +3008,16 @@ def register_routes(app: Flask):
         node_type = (body.get("node_type") or "").strip()
         if not sn or not node_type:
             return fail(42201, "节点编号和类型必填", 422)
-        gateway = query_one("SELECT * FROM gateway WHERE gateway_id=?", (int(body.get("gateway_id") or 1),))
+        try:
+            gateway_id = int(body.get("gateway_id") or 1)
+        except (TypeError, ValueError):
+            return fail(42201, "gateway_id 必须是整数", 422)
+        gateway = query_one("SELECT * FROM gateway WHERE gateway_id=?", (gateway_id,))
         if not gateway:
             return fail(40401, "网关不存在", 404)
+        _, err = require_farm_manage(gateway["farm_id"])
+        if err:
+            return err
         if query_one("SELECT 1 FROM sensor_node WHERE node_sn=?", (sn,)):
             return fail(40901, "节点编号已存在", 409)
         node_id = execute(
@@ -2840,6 +3034,9 @@ def register_routes(app: Flask):
         node = query_one("SELECT * FROM sensor_node WHERE node_id=?", (node_id,))
         if not node:
             return fail(40401, "节点不存在", 404)
+        _, err = require_farm_manage(node["farm_id"])
+        if err:
+            return err
         body = request.get_json(silent=True) or {}
         execute("UPDATE sensor_node SET location=?, battery=?, rssi=?, status=?, updated_at=? WHERE node_id=?",
                 (body.get("location", node["location"]), body.get("battery", node["battery"]),
@@ -2854,6 +3051,9 @@ def register_routes(app: Flask):
         node = query_one("SELECT * FROM sensor_node WHERE node_id=?", (node_id,))
         if not node:
             return fail(40401, "节点不存在", 404)
+        _, err = require_farm_manage(node["farm_id"])
+        if err:
+            return err
         execute("DELETE FROM sensor_node WHERE node_id=?", (node_id,))
         audit("DEVICE_DELETE", "sensor_node", str(node_id))
         return ok({"node_id": node_id})
@@ -2862,10 +3062,12 @@ def register_routes(app: Flask):
     @login_required
     def api_sensors():
         farm_id = optional_farm_id()
-        farm_sql = " AND n.farm_id=?" if farm_id is not None else ""
+        farm_sql, farm_args, err = scoped_farm_clause("n.farm_id", farm_id)
+        if err:
+            return err
         rows = query("SELECT s.*, n.node_sn, n.location FROM sensor s "
                      "JOIN sensor_node n ON n.node_id=s.node_id WHERE 1=1" + farm_sql +
-                     " ORDER BY s.sensor_id", (farm_id,) if farm_id is not None else ())
+                     " ORDER BY s.sensor_id", farm_args)
         return ok([dict(r) for r in rows])
 
     @app.put("/api/sensors/<int:sensor_id>")
@@ -2874,6 +3076,12 @@ def register_routes(app: Flask):
         sensor = query_one("SELECT * FROM sensor WHERE sensor_id=?", (sensor_id,))
         if not sensor:
             return fail(40401, "传感器不存在", 404)
+        node = query_one("SELECT * FROM sensor_node WHERE node_id=?", (sensor["node_id"],))
+        if not node:
+            return fail(40401, "节点不存在", 404)
+        _, err = require_farm_manage(node["farm_id"])
+        if err:
+            return err
         body = request.get_json(silent=True) or {}
         period = int(body.get("period_min", sensor["period_min"]))
         if not 1 <= period <= 60:
@@ -2886,6 +3094,9 @@ def register_routes(app: Flask):
 
     @app.get("/api/devices/<sn>/commands")
     def api_device_commands(sn):
+        auth_err = device_auth_failed()
+        if auth_err:
+            return auth_err
         node = query_one("SELECT * FROM sensor_node WHERE node_sn=?", (sn,))
         if not node:
             return fail(40401, "节点未注册", 404)
@@ -2897,6 +3108,9 @@ def register_routes(app: Flask):
 
     @app.post("/api/devices/<sn>/commands/<int:task_id>/ack")
     def api_device_ack_command(sn, task_id):
+        auth_err = device_auth_failed()
+        if auth_err:
+            return auth_err
         node = query_one("SELECT * FROM sensor_node WHERE node_sn=?", (sn,))
         if not node:
             return fail(40401, "节点未注册", 404)
@@ -2926,6 +3140,9 @@ def register_routes(app: Flask):
 
     @app.post("/api/devices/heartbeat")
     def api_heartbeat():
+        auth_err = device_auth_failed()
+        if auth_err:
+            return auth_err
         body = request.get_json(silent=True) or {}
         sn = body.get("node_sn") or body.get("sn")
         node = query_one("SELECT * FROM sensor_node WHERE node_sn=?", (sn,))
@@ -2941,14 +3158,23 @@ def register_routes(app: Flask):
 
     @app.post("/api/telemetry/batch")
     def api_telemetry():
+        auth_err = device_auth_failed()
+        if auth_err:
+            return auth_err
         body = request.get_json(silent=True) or {}
         node_sn = body.get("node_sn")
         node = query_one("SELECT * FROM sensor_node WHERE node_sn=?", (node_sn,))
         if not node:
             return fail(40401, "节点未注册", 404)
+        measurements = body.get("measurements", [])
+        if not isinstance(measurements, list):
+            return fail(42201, "measurements 必须是数组", 422)
         inserted = 0
         skipped = 0
-        for item in body.get("measurements", []):
+        for item in measurements:
+            if not isinstance(item, dict):
+                skipped += 1
+                continue
             sensor = query_one("SELECT * FROM sensor WHERE sensor_code=?", (item.get("sensor_code"),))
             if not sensor:
                 skipped += 1
@@ -3015,9 +3241,16 @@ def register_routes(app: Flask):
             return fail(42201, "缺少 nonce，无法防止重复指令", 422)
         if action not in ("start", "stop"):
             return fail(42201, "action 只能为 start 或 stop", 422)
-        gateway = query_one("SELECT * FROM gateway WHERE gateway_id=?", (int(body.get("gateway_id", 1)),))
+        try:
+            gateway_id = int(body.get("gateway_id", 1))
+        except (TypeError, ValueError):
+            return fail(42201, "gateway_id 必须是整数", 422)
+        gateway = query_one("SELECT * FROM gateway WHERE gateway_id=?", (gateway_id,))
         if not gateway:
             return fail(40401, "网关不存在", 404)
+        _, err = require_farm_read(gateway["farm_id"])
+        if err:
+            return err
         if gateway["status"] != 1 or (gateway["last_heartbeat"] and
                                       parse_dt(gateway["last_heartbeat"]) < datetime.now() - timedelta(seconds=90)):
             return fail(50301, "网关离线，无法下发指令", 503)
@@ -3047,13 +3280,14 @@ def register_routes(app: Flask):
     @login_required
     def api_irrigation_tasks():
         farm_id = optional_farm_id()
-        farm_sql = " AND t.farm_id=?" if farm_id is not None else ""
+        farm_sql, farm_args, err = scoped_farm_clause("t.farm_id", farm_id)
+        if err:
+            return err
         rows = query(
             "SELECT t.*, u.name AS operator_name, g.gateway_sn FROM irrigation_task t "
             "LEFT JOIN sys_user u ON u.user_id=t.operator_id "
             "JOIN gateway g ON g.gateway_id=t.gateway_id "
-            "WHERE 1=1" + farm_sql + " ORDER BY t.task_id DESC LIMIT 50",
-            (farm_id,) if farm_id is not None else ())
+            "WHERE 1=1" + farm_sql + " ORDER BY t.task_id DESC LIMIT 50", farm_args)
         return ok([dict(r) for r in rows])
 
     @app.post("/api/irrigation/tasks/<int:task_id>/cancel")
@@ -3062,6 +3296,9 @@ def register_routes(app: Flask):
         task = query_one("SELECT * FROM irrigation_task WHERE task_id=?", (task_id,))
         if not task:
             return fail(40401, "灌溉任务不存在", 404)
+        _, err = require_farm_read(task["farm_id"])
+        if err:
+            return err
         if task["status"] not in (0, 2):
             return fail(40901, "当前任务状态不可取消", 409)
         execute("UPDATE irrigation_task SET status=4, finished_at=?, result='人工取消' WHERE task_id=?",
@@ -3074,9 +3311,10 @@ def register_routes(app: Flask):
     @login_required
     def api_thresholds():
         farm_id = optional_farm_id()
-        farm_sql = " AND farm_id=?" if farm_id is not None else ""
-        rows = query("SELECT * FROM threshold_rule WHERE 1=1" + farm_sql + " ORDER BY rule_id",
-                     (farm_id,) if farm_id is not None else ())
+        farm_sql, farm_args, err = scoped_farm_clause("farm_id", farm_id)
+        if err:
+            return err
+        rows = query("SELECT * FROM threshold_rule WHERE 1=1" + farm_sql + " ORDER BY rule_id", farm_args)
         data = []
         for r in rows:
             item = dict(r)
@@ -3091,6 +3329,9 @@ def register_routes(app: Flask):
         rule = query_one("SELECT * FROM threshold_rule WHERE rule_id=?", (rule_id,))
         if not rule:
             return fail(40401, "阈值规则不存在", 404)
+        _, err = require_farm_manage(rule["farm_id"])
+        if err:
+            return err
         body = request.get_json(silent=True) or {}
         try:
             min_value = body.get("min_value", rule["min_value"])
@@ -3116,12 +3357,16 @@ def register_routes(app: Flask):
     @require_permission("farm:edit")
     def api_create_threshold():
         body = request.get_json(silent=True) or {}
-        farm_id = int(body.get("farm_id") or 1)
+        try:
+            farm_id = int(body.get("farm_id") or 1)
+        except (TypeError, ValueError):
+            return fail(42201, "farm_id 必须是整数", 422)
         metric = (body.get("metric") or "").strip()
         if metric not in SCREEN_METRICS:
             return fail(42201, "指标类型不存在", 422)
-        if not query_one("SELECT 1 FROM farm WHERE farm_id=? AND status=1", (farm_id,)):
-            return fail(40401, "园区不存在", 404)
+        _, err = require_farm_manage(farm_id)
+        if err:
+            return err
         try:
             min_value = body.get("min_value")
             max_value = body.get("max_value")
@@ -3153,6 +3398,9 @@ def register_routes(app: Flask):
         rule = query_one("SELECT * FROM threshold_rule WHERE rule_id=?", (rule_id,))
         if not rule:
             return fail(40401, "阈值规则不存在", 404)
+        _, err = require_farm_manage(rule["farm_id"])
+        if err:
+            return err
         execute("DELETE FROM threshold_rule WHERE rule_id=?", (rule_id,))
         audit("THRESHOLD_DELETE", "threshold_rule", str(rule_id), detail=rule["metric"])
         return ok({"rule_id": rule_id})
@@ -3163,12 +3411,12 @@ def register_routes(app: Flask):
     def api_alarms():
         farm_id = optional_farm_id()
         status = request.args.get("status")
+        farm_sql, farm_args, err = scoped_farm_clause("a.farm_id", farm_id)
+        if err:
+            return err
         sql = ("SELECT a.*, n.node_sn FROM alarm a LEFT JOIN sensor_node n ON n.node_id=a.node_id "
-               "WHERE 1=1")
-        args = []
-        if farm_id is not None:
-            sql += " AND a.farm_id=?"
-            args.append(farm_id)
+               "WHERE 1=1" + farm_sql)
+        args = list(farm_args)
         if status is not None:
             sql += " AND a.status=?"
             args.append(int(status))
@@ -3188,6 +3436,9 @@ def register_routes(app: Flask):
         alarm = query_one("SELECT * FROM alarm WHERE alarm_id=?", (alarm_id,))
         if not alarm:
             return fail(40401, "告警不存在", 404)
+        _, err = require_farm_read(alarm["farm_id"])
+        if err:
+            return err
         if alarm["status"] != 0:
             return fail(40901, "告警已确认或已关闭", 409)
         execute("UPDATE alarm SET status=1, acknowledged_by=?, acknowledged_at=? WHERE alarm_id=?",
@@ -3201,6 +3452,9 @@ def register_routes(app: Flask):
         alarm = query_one("SELECT * FROM alarm WHERE alarm_id=?", (alarm_id,))
         if not alarm:
             return fail(40401, "告警不存在", 404)
+        _, err = require_farm_read(alarm["farm_id"])
+        if err:
+            return err
         if alarm["status"] == 0:
             execute("UPDATE alarm SET acknowledged_by=COALESCE(acknowledged_by, ?), "
                     "acknowledged_at=COALESCE(acknowledged_at, ?), status=2, closed_at=? WHERE alarm_id=?",
@@ -3232,6 +3486,9 @@ def register_routes(app: Flask):
             if not camera:
                 return fail(40401, "摄像头不存在", 404)
             farm_id = camera["farm_id"]
+            _, err = require_farm_read(farm_id)
+            if err:
+                return err
             try:
                 data, ctype = fetch_camera_image(camera)
             except Exception as exc:
@@ -3242,6 +3499,10 @@ def register_routes(app: Flask):
             filename = random_upload_name(f"pest_{camera_id}_", ext)
         else:
             return fail(42201, "请上传 JPG/PNG 图片，或选择摄像头抓拍", 422)
+        if not camera_id:
+            _, err = require_farm_read(farm_id)
+            if err:
+                return err
         if not data or len(data) > 10 * 1024 * 1024:
             return fail(42201, "图片为空或超过 10MB", 422)
         (Path(app.config["UPLOAD_DIR"]) / filename).write_bytes(data)
@@ -3270,11 +3531,12 @@ def register_routes(app: Flask):
     @login_required
     def api_pest_reports():
         farm_id = optional_farm_id()
-        farm_sql = " AND p.farm_id=?" if farm_id is not None else ""
+        farm_sql, farm_args, err = scoped_farm_clause("p.farm_id", farm_id)
+        if err:
+            return err
         rows = query("SELECT p.*, c.name AS camera_name FROM pest_report p "
                      "LEFT JOIN camera c ON c.camera_id=p.camera_id "
-                     "WHERE 1=1" + farm_sql + " ORDER BY p.report_id DESC LIMIT 100",
-                     (farm_id,) if farm_id is not None else ())
+                     "WHERE 1=1" + farm_sql + " ORDER BY p.report_id DESC LIMIT 100", farm_args)
         return ok([{**dict(r), "image_url": f"/uploads/{r['image_path']}"} for r in rows])
 
 
@@ -3289,9 +3551,10 @@ def register_routes(app: Flask):
     @login_required
     def api_crops():
         farm_id = optional_farm_id()
-        farm_sql = " AND farm_id=?" if farm_id is not None else ""
-        rows = query("SELECT * FROM crop_batch WHERE 1=1" + farm_sql + " ORDER BY batch_id DESC",
-                     (farm_id,) if farm_id is not None else ())
+        farm_sql, farm_args, err = scoped_farm_clause("farm_id", farm_id)
+        if err:
+            return err
+        rows = query("SELECT * FROM crop_batch WHERE 1=1" + farm_sql + " ORDER BY batch_id DESC", farm_args)
         return ok([dict(r) for r in rows])
 
     @app.post("/api/crops")
@@ -3305,10 +3568,17 @@ def register_routes(app: Flask):
             area = float(body.get("area")) if body.get("area") not in (None, "") else None
         except (TypeError, ValueError):
             return fail(42201, "面积格式不正确", 422)
+        try:
+            farm_id = int(body.get("farm_id", 1))
+        except (TypeError, ValueError):
+            return fail(42201, "farm_id 必须是整数", 422)
+        _, err = require_farm_manage(farm_id)
+        if err:
+            return err
         bid = execute(
             "INSERT INTO crop_batch (farm_id, name, variety, plot, area, planted_on, expected_harvest, status) "
             "VALUES (?,?,?,?,?,?,?,?)",
-            (int(body.get("farm_id", 1)), name, (body.get("variety") or "").strip(),
+            (farm_id, name, (body.get("variety") or "").strip(),
              (body.get("plot") or "").strip(), area,
              (body.get("planted_on") or "").strip() or None,
              (body.get("expected_harvest") or "").strip() or None,
@@ -3319,6 +3589,12 @@ def register_routes(app: Flask):
     @app.delete("/api/crops/<int:batch_id>")
     @require_permission("farm:edit")
     def api_delete_crop(batch_id):
+        crop = query_one("SELECT * FROM crop_batch WHERE batch_id=?", (batch_id,))
+        if not crop:
+            return fail(40401, "批次不存在", 404)
+        _, err = require_farm_manage(crop["farm_id"])
+        if err:
+            return err
         execute("DELETE FROM crop_batch WHERE batch_id=?", (batch_id,))
         audit("CROP_DELETE", "crop_batch", str(batch_id))
         return ok({"batch_id": batch_id})
@@ -3327,12 +3603,13 @@ def register_routes(app: Flask):
     @login_required
     def api_records():
         farm_id = optional_farm_id()
-        farm_sql = " AND r.farm_id=?" if farm_id is not None else ""
+        farm_sql, farm_args, err = scoped_farm_clause("r.farm_id", farm_id)
+        if err:
+            return err
         rows = query("SELECT r.*, u.name AS operator_name, c.name AS batch_name FROM farm_record r "
                      "LEFT JOIN sys_user u ON u.user_id=r.operator_id "
                      "LEFT JOIN crop_batch c ON c.batch_id=r.batch_id "
-                     "WHERE 1=1" + farm_sql + " ORDER BY r.record_id DESC LIMIT 100",
-                     (farm_id,) if farm_id is not None else ())
+                     "WHERE 1=1" + farm_sql + " ORDER BY r.record_id DESC LIMIT 100", farm_args)
         return ok([dict(r) for r in rows])
 
     @app.post("/api/records")
@@ -3343,9 +3620,16 @@ def register_routes(app: Flask):
         detail = (body.get("detail") or "").strip()
         if not detail:
             return fail(42201, "记录内容必填", 422)
+        try:
+            farm_id = int(body.get("farm_id", 1))
+        except (TypeError, ValueError):
+            return fail(42201, "farm_id 必须是整数", 422)
+        _, err = require_farm_manage(farm_id)
+        if err:
+            return err
         rid = execute(
             "INSERT INTO farm_record (farm_id, batch_id, record_type, detail, operator_id) VALUES (?,?,?,?,?)",
-            (int(body.get("farm_id", 1)), body.get("batch_id") or None, rtype, detail, session["user_id"]))
+            (farm_id, body.get("batch_id") or None, rtype, detail, session["user_id"]))
         audit("FARM_RECORD_CREATE", "farm_record", str(rid))
         return ok({"record_id": rid})
 
@@ -3353,9 +3637,10 @@ def register_routes(app: Flask):
     @login_required
     def api_rules():
         farm_id = optional_farm_id()
-        farm_sql = " AND farm_id=?" if farm_id is not None else ""
-        rows = query("SELECT * FROM auto_rule WHERE 1=1" + farm_sql + " ORDER BY rule_id DESC",
-                     (farm_id,) if farm_id is not None else ())
+        farm_sql, farm_args, err = scoped_farm_clause("farm_id", farm_id)
+        if err:
+            return err
+        rows = query("SELECT * FROM auto_rule WHERE 1=1" + farm_sql + " ORDER BY rule_id DESC", farm_args)
         return ok([dict(r) for r in rows])
 
     @app.post("/api/rules")
@@ -3373,14 +3658,25 @@ def register_routes(app: Flask):
             return fail(42201, "阈值/时长格式不正确", 422)
         if not name or not sensor_code or op not in ("<", ">"):
             return fail(42201, "名称、传感器、比较符必填", 422)
-        if not query_one("SELECT 1 FROM sensor WHERE sensor_code=?", (sensor_code,)):
+        sensor = query_one("SELECT s.*, n.farm_id FROM sensor s JOIN sensor_node n ON n.node_id=s.node_id "
+                           "WHERE s.sensor_code=?", (sensor_code,))
+        if not sensor:
             return fail(42201, "传感器编号不存在", 422)
+        try:
+            farm_id = int(body.get("farm_id", 1))
+        except (TypeError, ValueError):
+            return fail(42201, "farm_id 必须是整数", 422)
+        if sensor["farm_id"] != farm_id:
+            return fail(42201, "传感器不属于该园区", 422)
+        _, err = require_farm_manage(farm_id)
+        if err:
+            return err
         if not 1 <= duration <= 3600 or cooldown < 30:
             return fail(42201, "灌溉时长 1~3600 秒，冷却时间至少 30 秒", 422)
         rid = execute(
             "INSERT INTO auto_rule (farm_id, name, sensor_code, op, threshold, duration_sec, cooldown_sec) "
             "VALUES (?,?,?,?,?,?,?)",
-            (int(body.get("farm_id", 1)), name, sensor_code, op, threshold, duration, cooldown))
+            (farm_id, name, sensor_code, op, threshold, duration, cooldown))
         audit("AUTO_RULE_CREATE", "auto_rule", str(rid))
         return ok({"rule_id": rid})
 
@@ -3390,6 +3686,9 @@ def register_routes(app: Flask):
         rule = query_one("SELECT * FROM auto_rule WHERE rule_id=?", (rule_id,))
         if not rule:
             return fail(40401, "规则不存在", 404)
+        _, err = require_farm_manage(rule["farm_id"])
+        if err:
+            return err
         body = request.get_json(silent=True) or {}
         enabled = int(body.get("enabled", rule["enabled"]))
         execute("UPDATE auto_rule SET enabled=? WHERE rule_id=?", (enabled, rule_id))
@@ -3399,6 +3698,12 @@ def register_routes(app: Flask):
     @app.delete("/api/rules/<int:rule_id>")
     @require_permission("farm:edit")
     def api_delete_rule(rule_id):
+        rule = query_one("SELECT * FROM auto_rule WHERE rule_id=?", (rule_id,))
+        if not rule:
+            return fail(40401, "规则不存在", 404)
+        _, err = require_farm_manage(rule["farm_id"])
+        if err:
+            return err
         execute("DELETE FROM auto_rule WHERE rule_id=?", (rule_id,))
         audit("AUTO_RULE_DELETE", "auto_rule", str(rule_id))
         return ok({"rule_id": rule_id})
@@ -3407,24 +3712,32 @@ def register_routes(app: Flask):
     @login_required
     def api_notifications():
         farm_id = optional_farm_id()
-        farm_sql = " AND farm_id=?" if farm_id is not None else ""
+        farm_sql, farm_args, err = scoped_farm_clause("farm_id", farm_id)
+        if err:
+            return err
         rows = query("SELECT * FROM notification WHERE 1=1" + farm_sql + " ORDER BY notice_id DESC LIMIT 50",
-                     (farm_id,) if farm_id is not None else ())
+                     farm_args)
         return ok([dict(r) for r in rows])
 
     @app.post("/api/notifications/<int:notice_id>/read")
     @login_required
     def api_read_notification(notice_id):
+        notice = query_one("SELECT * FROM notification WHERE notice_id=?", (notice_id,))
+        if not notice:
+            return fail(40401, "通知不存在", 404)
+        _, err = require_farm_read(notice["farm_id"])
+        if err:
+            return err
         execute("UPDATE notification SET read_at=? WHERE notice_id=?", (now_iso(), notice_id))
         return ok({"notice_id": notice_id})
 
     @app.get("/api/weather")
     @login_required
     def api_weather():
-        farm_id = optional_farm_id()
-        farm = query_one("SELECT * FROM farm WHERE farm_id=?", (farm_id or 1,))
-        if not farm:
-            return fail(40401, "园区不存在", 404)
+        farm_id = optional_farm_id() or 1
+        farm, err = require_farm_read(farm_id)
+        if err:
+            return err
         lat = farm["latitude"] if farm["latitude"] is not None else 30.67
         lon = farm["longitude"] if farm["longitude"] is not None else 104.06
         return ok(get_weather(float(lat), float(lon), farm_id))
@@ -3433,6 +3746,12 @@ def register_routes(app: Flask):
     @login_required
     def api_report_daily():
         farm_id = optional_farm_id()
+        if farm_id is not None:
+            _, err = require_farm_read(farm_id)
+            if err:
+                return err
+        elif accessible_farm_ids() is not None:
+            return fail(42201, "请指定可访问的园区 farm_id", 422)
         day = (request.args.get("date") or date.today().isoformat()).strip()
         return ok(build_daily_report(farm_id, day))
 
@@ -3440,6 +3759,12 @@ def register_routes(app: Flask):
     @login_required
     def api_report_daily_csv():
         farm_id = optional_farm_id()
+        if farm_id is not None:
+            _, err = require_farm_read(farm_id)
+            if err:
+                return err
+        elif accessible_farm_ids() is not None:
+            return fail(42201, "请指定可访问的园区 farm_id", 422)
         day = (request.args.get("date") or date.today().isoformat()).strip()
         rep = build_daily_report(farm_id, day)
         buf = io.StringIO()
@@ -3476,10 +3801,13 @@ def register_routes(app: Flask):
         if not (has_permission("farm:edit") or has_permission("irrigation:control")):
             return fail(40301, "无权限触发模拟采集", 403)
         body = request.get_json(silent=True) or {}
-        farm_id = int(body.get("farm_id") or optional_farm_id() or 1)
-        farm = query_one("SELECT * FROM farm WHERE farm_id=? AND status=1", (farm_id,))
-        if not farm:
-            return fail(40401, "园区不存在", 404)
+        try:
+            farm_id = int(body.get("farm_id") or optional_farm_id() or 1)
+        except (TypeError, ValueError):
+            return fail(42201, "farm_id 必须是整数", 422)
+        farm, err = require_farm_read(farm_id)
+        if err:
+            return err
         rows = query(
             "SELECT s.*, n.node_sn, n.node_id, n.farm_id FROM sensor s "
             "JOIN sensor_node n ON n.node_id=s.node_id "
