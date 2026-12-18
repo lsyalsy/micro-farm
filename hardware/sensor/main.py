@@ -5,7 +5,7 @@
   - DHT22 温湿度（GPIO4）：替代展示土壤温度 S-31 / 土壤湿度 S-32，
     同时上报真实空气温湿度 S-33 / S-34
   - 光敏传感器（GPIO5 ADC）：光照 S-35
-  - 板载继电器（GPIO45，低电平吸合）：轮询平台灌溉指令
+  - 继电器（GPIO8，低电平吸合，控制端外部 10k 上拉到 3V3）：轮询平台灌溉指令
   - 板载 RGB 彩灯（GPIO16）：WiFi 连接状态指示
   - OV2640 摄像头（板载 FPC）：每 5 秒抓拍 JPEG 直传平台
 
@@ -69,7 +69,7 @@ DHT_PIN = pins.DHT_PIN            # DHT DATA
 LIGHT_ADC_PIN = pins.LIGHT_ADC_PIN  # 光敏 AO（ADC1_CH4）
 SOIL_MOISTURE_ADC_PIN = pins.SOIL_MOISTURE_ADC_PIN  # 土壤湿度 AO（预留，ADC1_CH5）
 DS18B20_PIN = pins.DS18B20_PIN    # DS18B20 DQ（预留，单总线）
-RELAY_PIN = pins.RELAY_PIN        # 继电器 REL（板载固定 GPIO45）
+RELAY_PIN = pins.RELAY_PIN        # 继电器 REL（GPIO8，控制端 10k 上拉到 3V3）
 RELAY_ACTIVE_LOW = pins.RELAY_ACTIVE_LOW
 RGB_PIN = pins.RGB_PIN            # 大板 RGB 彩灯模块 WS
 
@@ -130,9 +130,8 @@ if ENABLE_DS18B20:
         print("[DS18B20] 初始化失败，回退 DHT 替代:", repr(exc))
         ds18b20 = None
 
-# 以“释放”电平一次性配置输出，尽早避免初始化窗口误吸合；
-# 注意 GPIO45 复位默认弱下拉（低），低电平吸合继电器在复位/启动早期仍可能短暂动作，
-# 必须脱开负载实测；禁止在 GPIO45 外加外部上拉（会影响 VDD_SPI strapping）。
+# 以“释放”电平一次性配置输出；GPIO8 非 strapping，复位/上电为高阻，
+# 控制端 REL/IN 外部 10k 上拉到 3V3，固件运行前也保持高电平释放。
 relay = machine.Pin(RELAY_PIN, machine.Pin.OUT, value=farm_core.relay_level(False, RELAY_ACTIVE_LOW))
 
 # 板载 RGB：优先用 RMT（部分固件 neopixel 有 bug）

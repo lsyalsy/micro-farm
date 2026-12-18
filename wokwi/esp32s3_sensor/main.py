@@ -4,7 +4,7 @@
 与真实固件 hardware/sensor/main.py 共用：
   - pins.py / farm_core.py（由 wokwi/sync_shared.py 从 hardware/ 同步，禁止改副本）
   - 同一套引脚：DHT GPIO4 / 光敏 GPIO5 / 土壤湿度 GPIO6 / DS18B20 GPIO7 /
-                RGB GPIO16 / 继电器 GPIO45 / ILI9341 使用 ST7789 同引脚
+                RGB GPIO16 / 继电器 GPIO8（外部 10k 上拉到 3V3）/ ILI9341 使用 ST7789 同引脚
   - 同一套协议字段：POST /api/telemetry/batch、/api/devices/heartbeat、
     GET /api/devices/<sn>/commands、POST .../ack
 
@@ -127,8 +127,8 @@ if onewire is not None and ds18x20 is not None:
         print("[DS18B20] 初始化失败", repr(exc))
         ds_sensor = None
 
-# 与真实固件一致：一次性以“释放”电平配置输出；GPIO45 复位默认弱下拉（低），
-# 低电平吸合继电器在复位/启动早期可能短暂动作，需在真实板脱开负载实测。
+# 与真实固件一致：一次性以“释放”电平配置输出；GPIO8 复位/上电为高阻，
+# 控制端外部 10k 上拉到 3V3，固件运行前也保持高电平=继电器释放。
 relay = machine.Pin(pins.RELAY_PIN, machine.Pin.OUT, value=farm_core.relay_level(False, pins.RELAY_ACTIVE_LOW))
 
 rgb = None

@@ -6,10 +6,10 @@
 
 硬件基线：普中 ESP32-S3 AI 机器视觉大板（ESP32-S3-WROOM-1 N16R8，8MB Octal PSRAM）。
 - 已用：DHT 温湿度 GPIO4、光敏 ADC GPIO5、可选土壤湿度 ADC GPIO6、可选 DS18B20 GPIO7、
-        WS2812 RGB GPIO16、继电器 GPIO45（板载固定低电平吸合）、
+        WS2812 RGB GPIO16、继电器 GPIO8（控制端外部 10k 上拉到 3V3，低电平吸合）、
         ST7789/OV2640 摄像头回退（GPIO14/21/41/42/46/47/48/2 + EN）。
-- strapping 脚：GPIO0/3/45/46。新设计禁止再占用；本板 GPIO45（继电器）、GPIO46（触摸 CS）、
-        GPIO3（原厂 WiFi 灯）属于既有板载走线，作为显式例外保留并在文档中标注。
+- strapping 脚：GPIO0/3/45/46。新设计禁止再占用（继电器已从 GPIO45 迁到 GPIO8）；
+        本板 GPIO46（触摸 CS）、GPIO3（原厂 WiFi 灯）属于既有板载走线，作为显式例外保留并在文档中标注。
 - 禁止占用：GPIO19/20（USB Serial/JTAG）、GPIO26~32（SPI Flash）、GPIO33~37（Octal PSRAM）、
         GPIO43/44（UART0 调试串口）、GPIO39/40（JTAG；GPIO41/42 已由 ST7789 占用时 JTAG 禁用）。
 - 模拟量只能使用 ADC1（GPIO1~10）；GPIO11~20 属 ADC2，Wi-Fi 开启时避免作为 ADC。
@@ -25,8 +25,10 @@ LIGHT_ADC_PIN = 5              # 光敏 AO，ADC1_CH4，Wi-Fi 下可用
 SOIL_MOISTURE_ADC_PIN = 6      # 土壤湿度 AO（预留，ADC1_CH5，Wi-Fi 下可用）
 DS18B20_PIN = 7                # DS18B20 DQ（预留，单总线，需 4.7k 上拉到 3V3）
 RGB_PIN = 16                   # 板载 WS2812 DIN（数字输出，非 ADC2 模拟）
-RELAY_PIN = 45                 # 板载继电器 REL（既有板载走线，低电平吸合，strapping 例外；复位默认弱下拉）
+RELAY_PIN = 8                  # 继电器 REL（非 strapping；外部 10k 上拉到 3V3，复位高阻时保持释放）
 RELAY_ACTIVE_LOW = True
+RELAY_INPUT_PULLUP_OHM = 10000  # 控制端 REL/IN 到 3V3 的外部上拉电阻
+RELAY_RESET_LEVEL = 1          # GPIO8 复位/上电为高阻，经外部 10k 上拉后的默认电平=高（释放）
 
 # ---- 独立摄像头 / ST7789 回退（camera/main.py、camera/upload_main.py）----
 WIFI_LED_PIN = 3               # 原厂摄像头例程板载 WiFi 灯（strapping 例外，仅回退固件使用）
@@ -60,8 +62,8 @@ PIN_ASSIGNMENTS = [
      "peripheral": "RMT/NeoPixel", "direction": "输出", "level": "3.3V 数据", "status": "used",
      "note": "WiFi 状态指示；数字脚，不作 ADC 使用"},
     {"id": "relay", "pin": RELAY_PIN, "function": "继电器/水泵控制 REL",
-     "peripheral": "GPIO 输出", "direction": "输出", "level": "3.3V 逻辑", "status": "legacy_strapping",
-     "note": "既有板载走线；GPIO45 strapping 复位默认弱下拉(低)，低电平吸合继电器在复位/启动早期可能短暂吸合，固件尽早置高并需脱开负载实测；禁止外加外部上拉（会改变 VDD_SPI），新接线请改到空闲 GPIO8/9"},
+     "peripheral": "GPIO 输出", "direction": "输出", "level": "3.3V 逻辑", "status": "used",
+     "note": "低电平吸合；控制端 REL/IN 外部 10k 上拉到 3V3，GPIO8 复位/上电高阻时由 10k 上拉保持高电平=释放；已从 strapping GPIO45 迁移，低电平吸合逻辑不变"},
     {"id": "lcd_bl", "pin": LCD_BL_PIN, "function": "ST7789 背光 BL",
      "peripheral": "GPIO 输出", "direction": "输出", "level": "3.3V", "status": "used",
      "note": "仅独立摄像头回退固件使用"},
@@ -93,10 +95,10 @@ PIN_ASSIGNMENTS = [
 
 # strapping 脚：新分配一律避开；既有板载走线在 LEGACY_STRAPPING_EXCEPTIONS 显式登记
 # ESP32-S3 复位默认：GPIO0 弱上拉(1)、GPIO3 浮空、GPIO45 弱下拉(0)、GPIO46 弱下拉(0)
-# GPIO45 同时选择 VDD_SPI 电压，N16R8（3.3V Flash）复位时必须保持低，禁止外部上拉
+# GPIO45 同时选择 VDD_SPI 电压，N16R8（3.3V Flash）复位时必须保持低，禁止外部上拉；
+# 原继电器已迁出 GPIO45 到空闲 GPIO8（非 strapping，复位高阻+外部 10k 上拉保持释放）
 STRAPPING_PINS = (0, 3, 45, 46)
 LEGACY_STRAPPING_EXCEPTIONS = {
-    45: "板载继电器 REL（低电平吸合；复位默认弱下拉=低，上电/复位窗口可能短暂吸合，需硬件实测）",
     46: "ST7789 触摸 TP_CS（回退固件未驱动）",
     3: "原厂摄像头回退例程 WiFi 指示灯",
 }
@@ -151,4 +153,15 @@ def validate_pinmap():
     for pin in analog_pins():
         if pin not in range(1, 11):
             errors.append("模拟量 GPIO%s 不在 ADC1（GPIO1~10）范围内" % pin)
+    # 继电器控制脚安全校验：禁止 strapping/禁止脚，且上电默认电平必须为释放电平
+    if RELAY_PIN in STRAPPING_PINS:
+        errors.append("继电器控制脚 GPIO%s 不得使用 strapping 引脚" % RELAY_PIN)
+    if RELAY_PIN in FORBIDDEN_PINS:
+        errors.append("继电器控制脚 GPIO%s 属于禁止引脚：%s" % (RELAY_PIN, FORBIDDEN_PINS[RELAY_PIN]))
+    if RELAY_INPUT_PULLUP_OHM <= 0:
+        errors.append("继电器控制脚必须配置外部上拉电阻（当前 %sΩ）" % RELAY_INPUT_PULLUP_OHM)
+    release_level = 1 if RELAY_ACTIVE_LOW else 0
+    if RELAY_RESET_LEVEL != release_level:
+        errors.append("继电器控制脚上电默认电平 %s 不是释放电平 %s" %
+                      (RELAY_RESET_LEVEL, release_level))
     return errors

@@ -17,7 +17,8 @@
     { "type": "wokwi-neopixel", "id": "rgb1", "top": 220, "left": -160, "attrs": {} },
     { "type": "wokwi-relay-module", "id": "relay1", "top": 220, "left": 40, "attrs": { "transistor": "pnp" } },
     { "type": "wokwi-ili9341", "id": "lcd1", "top": 220, "left": 260, "attrs": {} },
-    { "type": "wokwi-resistor", "id": "r1", "top": 90, "left": 250, "attrs": { "resistance": "4700" } }
+    { "type": "wokwi-resistor", "id": "r1", "top": 90, "left": 250, "attrs": { "resistance": "4700" } },
+    { "type": "wokwi-resistor", "id": "r2", "top": 90, "left": 80, "attrs": { "resistance": "10000" } }
   ],
   "connections": [
     [ "esp:TX", "$serialMonitor:RX", "", [] ],
@@ -47,7 +48,9 @@
 
     [ "relay1:VCC", "esp:5V", "red", [ "v0" ] ],
     [ "relay1:GND", "esp:GND.1", "black", [ "v0" ] ],
-    [ "relay1:IN", "esp:45", "purple", [ "h0" ] ],
+    [ "relay1:IN", "esp:8", "purple", [ "h0" ] ],
+    [ "relay1:IN", "r2:1", "purple", [ "h0" ] ],
+    [ "r2:2", "esp:3V3.1", "red", [ "v0" ] ],
 
     [ "lcd1:VCC", "esp:3V3.1", "red", [ "v0" ] ],
     [ "lcd1:GND", "esp:GND.1", "black", [ "v0" ] ],
