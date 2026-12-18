@@ -49,13 +49,43 @@ def test_pinmap_has_no_conflicts_and_avoids_forbidden_pins():
     assert pins.LCD_SDO_PIN == 48 and pins.LCD_TP_PEN_PIN == 2
 
 
+def test_validate_pinmap_detects_injected_conflicts_and_forbidden_pins():
+    pins = load_module(HW / "pins.py", "microfarm_pins_conflict_test")
+    baseline = [dict(item) for item in pins.PIN_ASSIGNMENTS]
+
+    def errors_with(extra):
+        pins.PIN_ASSIGNMENTS[:] = baseline + [extra]
+        return pins.validate_pinmap()
+
+    dup = {
+        "id": "injected_dup", "pin": pins.DHT_PIN, "function": "x",
+        "peripheral": "GPIO", "direction": "输出", "level": "3.3V",
+        "status": "used", "note": "",
+    }
+    try:
+        assert any("重复" in e for e in errors_with(dup))
+        assert any("禁止" in e for e in errors_with(dict(dup, id="injected_forbidden", pin=19)))
+        assert any("strapping" in e for e in errors_with(dict(dup, id="injected_strap", pin=0)))
+        assert any("ADC2" in e for e in errors_with(
+            dict(dup, id="injected_adc2", pin=14, peripheral="ADC2_CH3")))
+        # 顶层 *_PIN 常量改了但未登记到 PIN_ASSIGNMENTS 也必须报错
+        pins.PIN_ASSIGNMENTS[:] = baseline
+        pins.UNREGISTERED_TEST_PIN = 8
+        assert any("UNREGISTERED_TEST_PIN" in e for e in pins.validate_pinmap())
+    finally:
+        pins.PIN_ASSIGNMENTS[:] = baseline
+        if hasattr(pins, "UNREGISTERED_TEST_PIN"):
+            del pins.UNREGISTERED_TEST_PIN
+
+
 def test_firmware_uses_shared_pin_and_protocol_modules():
     sensor_src = (HW / "sensor" / "main.py").read_text(encoding="utf-8")
     camera_src = (HW / "camera" / "main.py").read_text(encoding="utf-8")
     upload_src = (HW / "camera" / "upload_main.py").read_text(encoding="utf-8")
-    for src in (sensor_src, camera_src, upload_src):
+    wokwi_main = (WOKWI / "main.py").read_text(encoding="utf-8")
+    for src in (sensor_src, camera_src, upload_src, wokwi_main):
         assert "import pins" in src
-    assert "import farm_core" in sensor_src
+    assert "import farm_core" in sensor_src and "import farm_core" in wokwi_main
     # 业务代码不得再硬编码关键 GPIO 数字
     code_lines = [line.split("#", 1)[0] for line in sensor_src.splitlines()]
     active = "\n".join(code_lines)
@@ -67,6 +97,14 @@ def test_firmware_uses_shared_pin_and_protocol_modules():
     assert "pins.LCD_BL_PIN" in camera_active and "pins.WIFI_LED_PIN" in camera_active
     upload_active = "\n".join(line.split("#", 1)[0] for line in upload_src.splitlines())
     assert "Pin(14" not in upload_active and "Pin(3," not in upload_active
+    # 继电器初始化必须一次性带“释放”电平，避免先建输出后置高产生额外窗口
+    assert "machine.Pin(RELAY_PIN, machine.Pin.OUT, value=farm_core.relay_level(False" in sensor_src
+    assert "machine.Pin(pins.RELAY_PIN, machine.Pin.OUT, value=farm_core.relay_level(False" in wokwi_main
+    assert "machine.Pin(RELAY_PIN, machine.Pin.OUT)" not in sensor_src
+    assert "machine.Pin(pins.RELAY_PIN, machine.Pin.OUT)" not in wokwi_main
+    # Wokwi 联网模式也走真实固件的指令轮询/回执路径
+    assert '"/api/devices/{}/commands/{}/ack"' in wokwi_main
+    assert '"/api/devices/{}/commands"' in wokwi_main
 
 
 def test_farm_core_protocol_and_relay_logic():
@@ -108,9 +146,20 @@ def test_wokwi_diagram_json_valid_and_matches_pinmap():
     assert len(parts) == len(diagram["parts"]), "part id 重复"
     assert parts["esp"]["type"] == "board-esp32-s3-devkitc-1"
     assert "micropython" in parts["esp"]["attrs"]["env"]
+    # Wokwi 内存配置对齐 N16R8（16MB Flash + 8MB Octal PSRAM）
+    assert parts["esp"]["attrs"].get("flashSize") == "16"
+    assert parts["esp"]["attrs"].get("psramSize") == "8"
+    assert parts["esp"]["attrs"].get("psramType") == "octal"
     assert parts["relay1"]["attrs"].get("transistor") == "pnp"
     assert pins.RELAY_ACTIVE_LOW is True
 
+    # 来自 wokwi-boards/boards/esp32-s3-devkitc-1/board.json 的实际引脚名
+    valid_esp_pins = {
+        "3V3.1", "3V3.2", "RST", "5V", "GND.1", "GND.2", "GND.3", "GND.4",
+        "TX", "RX", "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10",
+        "11", "12", "13", "14", "15", "16", "17", "18", "19", "20", "21",
+        "35", "36", "37", "38", "39", "40", "41", "42", "45", "46", "47", "48",
+    }
     valid_pin_counts = {
         "board-esp32-s3-devkitc-1": None,
         "wokwi-dht22": {"VCC", "SDA", "NC", "GND"},
@@ -129,6 +178,8 @@ def test_wokwi_diagram_json_valid_and_matches_pinmap():
                 continue
             part_id, pin_name = endpoint.split(":", 1)
             assert part_id in parts, endpoint
+            if part_id == "esp":
+                assert pin_name in valid_esp_pins, f"Wokwi 板卡无此引脚: {endpoint}"
             accepted = valid_pin_counts[parts[part_id]["type"]]
             if accepted is not None:
                 assert pin_name in accepted, endpoint
@@ -142,7 +193,7 @@ def test_wokwi_diagram_json_valid_and_matches_pinmap():
             esp_pin, other = right.split(":", 1)[1], left
         else:
             continue
-        if esp_pin in ("3V3.1", "GND.1", "TX", "RX"):
+        if esp_pin in ("3V3.1", "3V3.2", "5V", "GND.1", "GND.2", "GND.3", "GND.4", "TX", "RX"):
             continue
         signal_map.setdefault(esp_pin, []).append(other)
 
@@ -154,11 +205,18 @@ def test_wokwi_diagram_json_valid_and_matches_pinmap():
     }
     for pin_str, endpoint in expected.items():
         assert endpoint in signal_map.get(pin_str, []), f"GPIO{pin_str} 应连接 {endpoint}"
-    assert "esp:EN" in [conn[1] if conn[0] == "lcd1:RST" else conn[0]
-                        for conn in diagram["connections"] if "lcd1:RST" in conn[:2]]
-    # 关键引脚一一对应，无重复占用
-    for pin_str in ("4", "5", "6", "7", "16", "45", "21", "47", "48", "42", "41", "14"):
-        devices = [x for x in signal_map[pin_str] if not x.startswith("r1:")]
+    # Wokwi 板卡复位脚名为 RST（对应实物 EN），不存在 esp:EN
+    assert "esp:RST" in [conn[1] if conn[0] == "lcd1:RST" else conn[0]
+                         for conn in diagram["connections"] if "lcd1:RST" in conn[:2]]
+    assert not any("esp:EN" in conn[:2] for conn in diagram["connections"])
+    # 继电器与实物一致由 5V 供电
+    assert any(set(conn[:2]) == {"relay1:VCC", "esp:5V"} for conn in diagram["connections"])
+    # 所有被连接的 ESP GPIO 不得是禁止脚，且每个 GPIO 只能接一个逻辑外设（上拉电阻除外）
+    for pin_str, endpoints in signal_map.items():
+        if not pin_str.isdigit():
+            continue
+        assert int(pin_str) not in pins.FORBIDDEN_PINS, f"Wokwi 占用了禁止脚 GPIO{pin_str}"
+        devices = [x for x in endpoints if not x.startswith("r1:")]
         assert len(devices) == 1, f"GPIO{pin_str} 连接冲突: {devices}"
 
 

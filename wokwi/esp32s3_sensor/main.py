@@ -68,14 +68,36 @@ def post_json(path, payload):
     if not ENABLE_NETWORK or wlan is None or not wlan.isconnected():
         return None
     try:
-        res = requests.post(SERVER_URL.rstrip("/") + path, json=payload,
+        res = requests.post(SERVER_URL.rstrip("/") + path,
+                            data=json.dumps(payload),
                             headers={"Content-Type": "application/json"})
         try:
-            return res.json()
+            if getattr(res, "status_code", 0) != 200:
+                return None
+            try:
+                return res.json()
+            except Exception:
+                return {}
         finally:
             res.close()
     except Exception as exc:
         print("[HTTP] 发送失败", path, repr(exc))
+        return None
+
+
+def get_json(path):
+    if not ENABLE_NETWORK or wlan is None or not wlan.isconnected():
+        return None
+    try:
+        res = requests.get(SERVER_URL.rstrip("/") + path)
+        try:
+            if getattr(res, "status_code", 0) != 200:
+                return None
+            return res.json()
+        finally:
+            res.close()
+    except Exception as exc:
+        print("[HTTP] 获取失败", path, repr(exc))
         return None
 
 
@@ -105,8 +127,9 @@ if onewire is not None and ds18x20 is not None:
         print("[DS18B20] 初始化失败", repr(exc))
         ds_sensor = None
 
-relay = machine.Pin(pins.RELAY_PIN, machine.Pin.OUT)
-relay.value(farm_core.relay_level(False, pins.RELAY_ACTIVE_LOW))
+# 与真实固件一致：一次性以“释放”电平配置输出；GPIO45 复位默认弱下拉（低），
+# 低电平吸合继电器在复位/启动早期可能短暂动作，需在真实板脱开负载实测。
+relay = machine.Pin(pins.RELAY_PIN, machine.Pin.OUT, value=farm_core.relay_level(False, pins.RELAY_ACTIVE_LOW))
 
 rgb = None
 if neopixel is not None:
@@ -215,6 +238,49 @@ def relay_off():
     relay.value(farm_core.relay_level(False, pins.RELAY_ACTIVE_LOW))
 
 
+active_task = None
+
+
+def ack_command(task_id, status, result=""):
+    post_json("/api/devices/{}/commands/{}/ack".format(NODE_SN, task_id),
+              farm_core.build_ack_payload(status, result))
+
+
+def poll_commands():
+    global active_task
+    if active_task is not None:
+        return
+    data = get_json("/api/devices/{}/commands".format(NODE_SN))
+    if not data or not data.get("commands"):
+        return
+    for raw_cmd in data["commands"]:
+        cmd = farm_core.normalize_command(raw_cmd)
+        if cmd is None:
+            continue
+        if cmd["action"] == "start":
+            relay_on()
+            active_task = {"task_id": cmd["task_id"],
+                           "until": time.time() + cmd["duration_sec"]}
+            ack_command(cmd["task_id"], "running", "relay on")
+            print("[CMD] start task={} relay={}".format(cmd["task_id"], pins.RELAY_PIN))
+        elif cmd["action"] == "stop":
+            relay_off()
+            ack_command(cmd["task_id"], "done", "relay off")
+            print("[CMD] stop relay={}".format(pins.RELAY_PIN))
+        break
+
+
+def check_irrigation():
+    global active_task
+    if active_task is None:
+        return
+    if time.time() >= active_task["until"]:
+        relay_off()
+        ack_command(active_task["task_id"], "done", "duration finished")
+        print("[CMD] stop relay={}".format(pins.RELAY_PIN))
+        active_task = None
+
+
 def main():
     print("=" * 52)
     print("MicroFarm Wokwi ESP32-S3 节点:", NODE_SN, "farm", FARM_ID)
@@ -240,8 +306,12 @@ def main():
             print("[HEARTBEAT] " + json.dumps(hb))
             post_json("/api/devices/heartbeat", hb)
 
-        # 本地演示指令轮询/回执协议：与真实固件共用 normalize_command/build_ack_payload
-        if seq % DEMO_IRRIGATION_EVERY == 1:
+        # 联网模式使用与真实固件相同的指令轮询/回执端点与字段；
+        # 离线模式保留本地演示，仍复用同一套 normalize_command/build_ack_payload。
+        if ENABLE_NETWORK:
+            poll_commands()
+            check_irrigation()
+        elif seq % DEMO_IRRIGATION_EVERY == 1:
             cmd = farm_core.normalize_command({"task_id": seq, "action": "start", "duration_sec": 5})
             if cmd is not None:
                 relay_on()
