@@ -719,7 +719,7 @@ def run(args) -> None:
         video_manager = camera_service.VideoManager(fps=args.video_fps, width=args.video_width)
         video_server = start_video_server(video_manager, args.video_port)
         if video_server:
-            print(f"[视频] 本地视频摄像头服务：http://127.0.0.1:{args.video_port}/stream（供 frp 映射到云端）")
+            print(f"[视频] 本地视频摄像头服务：http://127.0.0.1:{args.video_port}/stream（供本机调试或 VM 边缘推流拉取）")
         latest = camera_service.find_latest_video(args.videos_dir)
         if latest:
             ok, msg = video_manager.load(latest, os.path.basename(latest), os.path.getsize(latest))

@@ -49,7 +49,6 @@ SECRET_PATTERNS = [
     re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH |DSA )?PRIVATE KEY-----"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b"),
     re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b"),
-    re.compile(r"\bmf-frp-[A-Za-z0-9._-]{8,}\b"),
     re.compile(r"\bLTAI[A-Za-z0-9]{12,}\b"),
     re.compile(r"://[^/\s:@]+:[^/\s@]+@"),
 ]
@@ -104,8 +103,6 @@ def denied_path(path: str) -> str:
     is_example = "example" in name or name.endswith(".template")
     if name == ".env" or (name.startswith(".env.") and not is_example):
         return "真实环境变量文件"
-    if name in {"frpc.toml", "frps.toml"} and not is_example:
-        return "真实 frp 配置"
     if ".local." in name and not is_example:
         return "本机私有配置"
     if name.startswith("id_") or name in {"credentials", ".netrc"}:

@@ -1,5 +1,5 @@
 # 微农云智视频中继一键启动（Windows PowerShell 5）
-# 只启动尚未运行的实例；不停止模拟器/frpc，不修改数据库。
+# 只启动尚未运行的实例；不停止模拟器，不修改数据库。
 $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent $MyInvocation.MyCommand.Path
 $python = "D:\SoftWare\Anaconda\anaconda\envs\microfarm_env\python.exe"

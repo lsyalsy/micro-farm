@@ -37,7 +37,7 @@ TEST_DB_BACKEND=sqlite pytest -q
 | [scripts/](../scripts) | 离线 wheel 导出/安装与源码包构建脚本（`export_wheels.sh`、`install_offline.sh`、`build_release.sh`） |
 | [app/deploy/](../app/deploy) | 历史演示环境 systemd / nginx 配置模板（香港演示实例） |
 | [deploy/demo-kit/README.md](../deploy/demo-kit/README.md) | 本地宿主机 + Ubuntu VM 演示启动套件 |
-| [deploy/edge-kit/README.md](../deploy/edge-kit/README.md) | VM 边缘网关、systemd 托管、推流与 HLS 部署说明 |
+| [deploy/edge-kit/README.md](../deploy/edge-kit/README.md) | VM 边缘网关、systemd 托管、推流与 HLS 部署说明（FRP 已废弃，当前替代链路：边缘网关 HTTP 主动推送 + Windows MJPEG → VM FFmpeg → 云端 RTSP/HLS） |
 
 ## 4. 硬件、引脚与 Wokwi 仿真
 

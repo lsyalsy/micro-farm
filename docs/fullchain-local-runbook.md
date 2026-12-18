@@ -9,7 +9,7 @@ Windows（模拟器 + USB 摄像头 MJPEG :8200）
 Ubuntu VM
   ├─ gateway.py :8080（SQLite 队列，上游 http://8.210.39.250）
   └─ push_camera.sh（拉 Windows :8200 MJPEG → H.264 → RTSP 推 8.210.39.250:8554/cam/cam1）
-        │ 设备主动出站（无需公网 IP / frp / 入站映射）
+        │ 设备主动出站（无需公网 IP / 入站映射；FRP 已废弃）
         ▼
 云端生产 ECS（8.210.39.250）
   nginx :80 → Flask :8000，`/hls/` → MediaMTX 127.0.0.1:8888
@@ -166,7 +166,7 @@ python computer_simulator.py --url $env:SERVER_URL --no-video --no-backfill
 
 - 控制面板：`http://127.0.0.1:8300`
 - 期望日志：`Computer微农园 配置驱动模拟器 -> http://<VM_IP>:8080`，随后持续出现 `[上报] seq=...`
-- 不要用旧方式启动 frp；本链路不需要 frp。
+- FRP 已废弃，不要用旧方式启动 frp；本链路不需要 frp。
 - 若只想验证一轮上报，加 `--once`；正式演示保持前台运行即可。
 - 确认 Windows 能访问 VM 网关：
 

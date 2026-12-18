@@ -57,7 +57,8 @@ COMPUTER_CAMERA_URLS = [
     "http://127.0.0.1:8202/stream",   # B区种植区
     "http://127.0.0.1:8203/stream",   # 温室育苗区
 ]
-REAL_CAMERA_URL = "http://127.0.0.1:8100/stream"
+REAL_CAMERA_LEGACY_URL = "http://127.0.0.1:8100/stream"  # 旧版本机中转地址，仅用于迁移
+REAL_CAMERA_RESOLUTION = "ESP32 定时 JPEG"
 
 
 def ensure_farm2(con: dbx.Connection) -> int:
@@ -151,15 +152,19 @@ def ensure_computer_cameras(con: dbx.Connection, farm_id: int) -> None:
 
 def ensure_real_camera(con: dbx.Connection, farm_id: int) -> None:
     row = con.execute(
-        "SELECT camera_id FROM camera WHERE farm_id=? AND name='SMU实景摄像头'", (farm_id,)).fetchone()
+        "SELECT camera_id, stream_url FROM camera WHERE farm_id=? AND name='SMU实景摄像头'",
+        (farm_id,)).fetchone()
     if row:
-        con.execute(
-            "UPDATE camera SET ip=?, stream_url=?, resolution=?, status=0 WHERE camera_id=?",
-            ("127.0.0.1", REAL_CAMERA_URL, "QVGA 320×240", row["camera_id"]))
+        # 仅迁移仍指向旧本机 8100 中转地址的记录，不覆盖已有直传 Token
+        if (row["stream_url"] or "").strip() == REAL_CAMERA_LEGACY_URL:
+            con.execute(
+                "UPDATE camera SET ip='', stream_url='', resolution=?, status=0, source_type='upload' "
+                "WHERE camera_id=?", (REAL_CAMERA_RESOLUTION, row["camera_id"]))
     else:
         con.execute(
-            "INSERT INTO camera (farm_id, name, ip, stream_url, resolution, status) VALUES (?,?,?,?,?,?)",
-            (farm_id, "SMU实景摄像头", "127.0.0.1", REAL_CAMERA_URL, "QVGA 320×240", 0))
+            "INSERT INTO camera (farm_id, name, ip, stream_url, resolution, status, source_type) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (farm_id, "SMU实景摄像头", "", "", REAL_CAMERA_RESOLUTION, 0, "upload"))
 
 
 def main() -> None:
@@ -180,14 +185,14 @@ def main() -> None:
         farm2 = ensure_farm2(con)
         ensure_real_gateway_and_node(con, farm2)
         copied = copy_threshold_rules(con, COMPUTER_FARM, farm2)
-        # 3) 摄像头：Computer 组 4 路指向本地视频服务，SMU 组 1 路指向真实摄像头中转
+        # 3) 摄像头：Computer 组 4 路指向本地视频服务，SMU 组 1 路使用 ESP32 定时直传
         ensure_computer_cameras(con, COMPUTER_FARM)
         ensure_real_camera(con, farm2)
         con.commit()
         print(f"[OK] Farm1 -> Computer微农园；Farm2 -> SMU微农园(farm_id={farm2})")
         print(f"[OK] 复制阈值规则 {copied} 条；真实节点 {REAL_NODE_SN} / 传感器 S-31~S-35 已就绪")
         print("[OK] Computer 摄像头 -> http://127.0.0.1:8200~8203/stream（全景 + A/B/温室分区）")
-        print("[OK] SMU 摄像头 -> http://127.0.0.1:8100/stream")
+        print("[OK] SMU 摄像头 -> ESP32 定时直传模式（请在管理端重置 Token；实时视频走 VM FFmpeg → RTSP/HLS）")
     finally:
         con.close()
 

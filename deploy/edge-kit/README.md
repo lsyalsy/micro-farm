@@ -1,6 +1,6 @@
 # micro-farm 演示边缘套件（Windows 模拟器 + 摄像头 → Ubuntu VM 边缘网关 → 香港服务器）
 
-用于今晚演示的可运行实现，**不改动 micro-farm 仓库任何业务代码**，**不使用 frp**，Ubuntu VM 只做主动出站连接；Windows 与 VM 连同一个手机热点，IP 变化时可快速调整。
+用于演示的可运行实现，**不改动 micro-farm 仓库任何业务代码**，**FRP 已废弃、不使用任何内网穿透隧道**，Ubuntu VM 只做主动出站连接；Windows 与 VM 连同一个手机热点，IP 变化时可快速调整。
 
 - 数据链路：`computer_simulator.py`（Windows，心跳 + 批量遥测）→ VM 边缘网关 `:8080`（先写 SQLite 队列再转发）→ 香港服务器 `http://8.210.39.250`
 - 视频链路：Windows 摄像头服务 `:8200/stream`（MJPEG）→ VM 上 FFmpeg 拉流转 H.264 640×480 / 约 8 fps / 低码率 → 凭据推流 RTSP 到香港服务器 MediaMTX `:8554`（账号 `edge-publisher`，路径 `cam/cam1`）→ HLS `:8888` 供大屏/播放器观看
@@ -82,7 +82,7 @@ edge-kit/
 | 香港服务器 | 8554 | TCP | MediaMTX RTSP（VM 推流，需 `edge-publisher` 鉴权） | 公网 8554 已通；暂不收紧安全组，保持按端口放行、不要绑定热点 IP |
 | 香港服务器 | 8888 | TCP | MediaMTX HLS（观看端/大屏，只读公开） | 对观看端开放；若改用 nginx 80 反代 `/cam/cam1/` 可不开放 8888（见 `server/HLS_SCREEN.md`） |
 
-> **不再使用 frp**：不占用 7000/8100/8200 等映射端口，也不需要 Windows 暴露公网端口；全部由 VM 主动出站到香港服务器。
+> **FRP 已废弃**：仓库已删除 frpc/frps 模板与隧道启动脚本，不再占用 7000/8100/8200 等映射端口，也不需要 Windows 暴露公网端口；全部由 VM 主动出站到云端服务器。
 
 ## 网关设计要点（`gateway/gateway.py`）
 
@@ -272,7 +272,7 @@ python computer_simulator.py --url http://<VM_IP>:8080 --video-fps 8 --no-backfi
 
 - 面板：`http://127.0.0.1:8300`；摄像头服务：`http://127.0.0.1:8200/stream`、`/capture`、`/health`。
 - 首次演示前在面板上传/选择一个 mp4 视频，等待解码完成（状态 ready），确认 `http://127.0.0.1:8200/capture` 能返回 JPEG。
-- 不需要再启动 `2-启动frp隧道.bat`；指令轮询/回执和摄像头列表由网关直通到云端。
+- FRP 隧道脚本已从仓库删除，无需再启动任何隧道；指令轮询/回执和摄像头列表由边缘网关直通到云端。
 - 如 Windows 防火墙弹窗，允许 Python 在**专用/热点网络**入站（供 VM 拉 8200、访问 8080 出站）。
 
 观察 Windows 侧：模拟器黑窗口出现 `[上报] seq=...` 说明网关已受理；浏览器打开 `http://<VM_IP>:8080/` 状态页应看到 `delivered` 增长。

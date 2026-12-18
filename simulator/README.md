@@ -7,8 +7,7 @@
 ```text
 simulator/
 ├── 1-启动模拟器与本地视频.bat   # 启动控制面板(8300) + 本地视频摄像头服务(8200)
-├── 2-启动frp隧道.bat            # 启动 frpc，把 8200/8201/8202/8203/8100 映射到云端
-├── 3-启动真实摄像头中转.bat     # 启动真实 ESP32 摄像头中转(本机 8100)
+├── 3-启动真实摄像头中转.bat     # 启动真实 ESP32 摄像头中转(本机 8100，本机调试/推流源)
 ├── computer_simulator.py        # 配置驱动模拟器入口 + 本地控制面板 + 本地视频服务
 ├── preflight.py                 # 本地一键自检（逐项 PASS/FAIL 与失败下一步）
 ├── config.yaml                  # 拓扑/周期/量程/噪声/物理模型/本地规则配置
@@ -25,12 +24,9 @@ simulator/
 ├── scenarios/                   # 场景脚本 YAML（含 mixed_protocol_demo）
 ├── camera_service.py            # 统一摄像头协议(/stream、/capture)
 ├── simulator_panel.html         # 本地控制面板页面（含故障/场景/队列控制面）
-└── frp/
-    ├── frpc.toml.example        # frpc 配置模板（只提交模板，真实配置不入库）
-    └── frpc.toml                # 本地使用：从模板复制并填写服务器地址与 token（不入库）
 ```
 
-> `frpc.exe`、`videos/`、`logs/`、`zone_videos.json`、`*_cam_*.log`、`__pycache__/` 等均为本地运行产物或第三方程序，已由 `.gitignore` 排除，不随仓库提交。
+> `videos/`、`logs/`、`zone_videos.json`、`*_cam_*.log`、`__pycache__/` 等均为本地运行产物，已由 `.gitignore` 排除，不随仓库提交。FRP 已废弃，原 `frp/` 模板目录与 `2-启动frp隧道.bat` 已删除。
 
 ## 运行环境
 
@@ -61,8 +57,8 @@ simulator/
      set SERVER_URL=http://127.0.0.1:5001
      ```
    - 若服务端启用了设备接口鉴权（`DEVICE_API_TOKEN`，学校服务器部署默认启用），启动前设置同名环境变量 `DEVICE_API_TOKEN`，模拟器会自动附带 `Authorization: Bearer` 请求头；也可写入 `config.yaml` 的 `transport.token`。
-2. 需要云端大屏显示本地视频时，双击 **`2-启动frp隧道.bat`**：先按 `frp/frpc.toml.example` 复制生成 `frp/frpc.toml`，填入服务器地址与 token，并把 `frpc.exe` 放到 `frp/` 目录；看到 `start proxy success` 即连通。
-3. 接入真实 ESP32-S3 摄像头时，双击 **`3-启动真实摄像头中转.bat`**，输入摄像头 IP（默认 `192.168.43.10`），本机启动 `127.0.0.1:8100` 中转服务。
+2. 需要云端大屏显示本地视频时，使用 edge-kit 直推方案（FRP 已废弃，不再需要隧道）：在 Ubuntu VM 上按 `deploy/edge-kit/video/video.env.example` 配置 `video.env`，运行 `deploy/edge-kit/video/push_camera.sh`，由 FFmpeg 拉取本机 `8200/stream` 并主动推送到云端 MediaMTX RTSP，再经 HLS 接入大屏（详见 `deploy/edge-kit/README.md` 与 `deploy/edge-kit/server/HLS_SCREEN.md`）。
+3. 接入真实 ESP32-S3 摄像头时，双击 **`3-启动真实摄像头中转.bat`**，输入摄像头 IP（默认 `192.168.43.10`），本机启动 `127.0.0.1:8100` 中转服务（仅本机调试或作为推流源，云端访问请走 edge-kit 主动推流/ESP32 定时直传）。
 
 ## 配置驱动与双角色
 
@@ -136,17 +132,18 @@ python computer_simulator.py --config config_mixed.yaml --scenario mixed_protoco
 - **摄像头**：每 10 秒从平台 `/api/cameras` 同步列表与在线状态
 - **事件时间线**：最近操作、越界与恢复记录
 
-## frp 隧道说明
+## 视频推流与云端观看（FRP 已废弃）
 
-- `frp/frpc.toml.example` 已包含 `transport.poolCount = 32`，避免大屏同时拉多路 MJPEG 时出现 `work connection pool is full`
-- 默认映射端口：`8100`（真实摄像头中转）、`8200`（全景视频）、`8201/8202/8203`（A区/B区/温室分区）
-- 云端 `frps` 的远程端口只监听服务器 `127.0.0.1`，不暴露公网
+- **FRP 已废弃**：仓库不再提供 frpc/frps 模板与隧道启动脚本，默认启动脚本不再调用 `frpc`/`frps`。
+- 当前视频链路：Windows 本地视频服务 `8200~8203`（MJPEG）→ Ubuntu VM `deploy/edge-kit/video/push_camera.sh`（FFmpeg 转 H.264）→ 云端 MediaMTX RTSP（`8554`）→ HLS（`8888` 或 nginx 同源 `/hls/`）。
+- 数据链路：模拟器/设备 → Ubuntu VM 边缘网关（`deploy/edge-kit/gateway`，HTTP 主动推送 + SQLite 离线队列）→ 云端。
+- 若仅需定时画面，可使用 ESP32 定时 JPEG 直传（`hardware/camera/upload_main.py`），不依赖本机中转或任何隧道。
 
 ## 常见问题
 
 - **启动/联调异常**：先运行 `python simulator/preflight.py`，按失败项的“下一步”处理；Windows 上 RS485 会自动从 PTY 回退到内存串口，属正常降级
 - **面板打不开**：确认 `1-启动模拟器与本地视频.bat` 的黑窗口仍在运行；检查 8300 端口是否被占用
 - **视频解码失败**：确认已安装 `opencv-python-headless`，且上传的是支持的视频格式
-- **云端看不到画面**：先确认本机 `http://127.0.0.1:8200/health` 正常，再检查 `frpc` 是否显示 `start proxy success`，以及云端大屏地址是否为 `http://8.210.39.250`
-- **当前电脑没有接真实 ESP32 摄像头**：可先注释 `frpc.toml` 中的 `smu-real-camera` 代理，避免云端探测 8100 时 frpc 日志刷屏；摄像头可用并启动第 3 个脚本后再恢复
+- **云端看不到画面**：先确认本机 `http://127.0.0.1:8200/health` 正常，再检查 VM 上 `deploy/edge-kit/video/push_camera.sh` 是否持续推流成功（MediaMTX 日志出现 `is publishing to path 'cam/cam1'`），以及大屏 HLS 地址/路径 `cam/cam1` 是否一致
+- **推流源未启动**：`push_camera.sh` 会按 `RECONNECT_DELAY` 自动重连；确认 `video.env` 中 `WIN_HOST`/`WIN_PORT` 或 `INPUT_URL` 指向当前 Windows 热点 IP 的 8200 服务
 - **传感器数值不更新**：检查面板状态栏是否显示“已暂停刷新”，按空格恢复

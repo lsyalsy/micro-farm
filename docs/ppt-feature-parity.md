@@ -6,6 +6,8 @@
 - 状态口径：`已完成` / `部分完成` / `缺失` / `Wokwi/模拟器可验证`（硬件、射频、摄像头、云端凭据等不再标为“仅外部依赖”，统一提供同协议模拟路径并标注等价关系）
 - 引脚与 Wokwi 细节见 [`hardware-pinmap.md`](hardware-pinmap.md)
 
+> **FRP 已废弃（2026-12-19 更新）**：按最新 PPT 规划，原 FRP 内网穿透方案不再使用，仓库已删除 `simulator/frp/`、`simulator/2-启动frp隧道.bat`、`app/tools/frp/` 等模板/脚本。当前替代链路：数据走 **Windows 模拟器/设备 → Ubuntu VM 边缘网关（HTTP 主动推送，SQLite 离线队列）→ 云端 Flask**；视频走 **Windows MJPEG（8200~8203）→ VM FFmpeg 推流 → 云端 MediaMTX RTSP（8554）→ HLS**；备选为 ESP32 定时 JPEG 直传。迁移步骤见根 [README.md](../README.md) 的「FRP 已废弃与迁移方式」。
+
 ## 1. 功能与页面规划对照
 
 | # | 规划项 | 来源（文件 + 幻灯片/章节/表） | 现有实现（代码/API/页面/测试） | 状态 | 本次补齐/说明 |
@@ -64,9 +66,16 @@
 | 项目 | 接入点 | 缺失条件 | 当前替代验证 |
 |---|---|---|---|
 | 真实 ESP32-S3 烧录（DHT11/土壤湿度/DS18B20/继电器/OV2640/ST7789） | `hardware/sensor/main.py`、`hardware/camera/main.py` | 实体开发板、对应传感器、3.3V/5V 供电与正确接线 | `wokwi/esp32s3_sensor`（同引脚/同协议；DHT22 代 DHT11、电位器代土壤湿度、ILI9341 代 ST7789）+ `test_hardware_pins.py`；摄像头用 `simulator/camera_service.py` |
-| 真实 OV2640 / USB 摄像头 MJPEG/HLS 推流 | `/api/cameras`、`/api/device/cameras/<id>/frame`、`deploy/edge-kit/video` | 摄像头设备、USB 设备、mediamtx/frp 实际网络 | `simulator/camera_service.py`、`/api/cameras/<id>/stream`、`test_app.py` 直传/代理测试、`test_hls.py`；HLS 服务启用条件见 `deploy/edge-kit/server/HLS_SCREEN.md` |
+| 真实 OV2640 / USB 摄像头 MJPEG/HLS 推流 | `/api/cameras`、`/api/device/cameras/<id>/frame`、`deploy/edge-kit/video` | 摄像头设备、USB 设备、MediaMTX RTSP/HLS 实际网络（FRP 已废弃） | `simulator/camera_service.py`、`/api/cameras/<id>/stream`、`test_app.py` 直传/代理测试、`test_hls.py`；HLS 服务启用条件见 `deploy/edge-kit/server/HLS_SCREEN.md` |
 | LoRa / ZigBee / RS485 真实射频 | `simulator/sim_links.py` → `deploy/edge-kit/gateway` | 射频模块/串口硬件 | 协议适配器仿真（分片/丢包/重传/多跳/休眠/CRC）+ `test_protocols.py` + 网关 E2E（既有报告 48/48） |
 | 真实 Mosquitto MQTT broker | `simulator/sim_transport.py` `MqttTransport` | 外部 broker 进程/地址 | 适配器单测（CONNECT/主题映射/失败返回）；可用本地 broker 复测 |
 | 真实 AI 病虫害模型 | `POST /api/pest/analyze` 内识别分支 | 本地推理服务/模型文件 | 现有规则模拟 + 报告/告警/报告列表回归；接入点明确，不伪造准确率 |
 | 外部天气 API | `get_weather()` `api.open-meteo.com` | 外网可达 | 失败自动回退本站传感器本地读数；`ops.html` 有降级展示 |
 | 10 万级数据并发与长稳压测 | 看板/历史接口 | 大数据集与压测环境 | 小数据量性能回归（SQL 批量/合并查询测试）；未声称已完成 |
+
+## 4. FRP 废弃后的链路迁移说明
+
+1. **数据**：不再使用 frpc/frps 或端口映射；Windows 模拟器/设备把 `SERVER_URL` 指向 Ubuntu VM 边缘网关（`deploy/edge-kit/gateway`，默认 `:8080`），网关写 SQLite 队列后主动 HTTP 转发云端。
+2. **视频**：Windows 本地 MJPEG（`8200~8203`）→ VM `deploy/edge-kit/video/push_camera.sh`（FFmpeg 转 H.264）→ 云端 MediaMTX RTSP `8554` → HLS（`8888` 或 nginx 同源 `/hls/`）。`deploy/edge-kit/server/HLS_SCREEN.md` 给出大屏接入步骤。
+3. **备选**：ESP32 定时 JPEG 直传（独立 `CAMERA_TOKEN`）或本机 MJPEG 同源代理，不依赖任何隧道。
+4. **服务器现状**：生产 ECS 上历史 `frps` 服务可能仍在运行，本次仅清理仓库代码与文档、未操作服务器；如需下线由运维按变更流程处理。

@@ -99,7 +99,7 @@ ping -c 2 192.168.1.20   # 能 ping 通宿主机桥接 IP 才继续
 | 8300 | TCP | 宿主机 | 现有模拟器控制面板（仅 `127.0.0.1`） | 否，仅宿主机浏览器访问 |
 | 8200~8203 | TCP | 宿主机 | 本地视频摄像头服务（仅 `127.0.0.1`，8200 主服务，8201~8203 分区） | 否，由宿主机 Flask 回环拉流 |
 | 8100 | TCP | 宿主机 | 可选：真实 ESP32 摄像头中转（仅 `127.0.0.1`） | 否 |
-| 80 / 443 / 7000 | TCP | 外网云服务器 | 备用云部署（nginx / frp，见第六节） | 仅云服务器安全组按需放行 |
+| 80 / 443 | TCP | 外网云服务器 | 备用云部署（nginx，见第六节；FRP 已废弃） | 仅云服务器安全组按需放行 |
 
 ### Windows 防火墙放行 5001（管理员身份运行 CMD / PowerShell）
 
@@ -429,7 +429,7 @@ curl -sS -m 5 http://127.0.0.1:5001/api/screen/dashboard | python3 -c "import js
   ./vm-simulator.sh http://8.210.39.250 --once --no-backfill
   ```
 - 云服务器只需安全组放行 TCP 80（网页/API）；设备上报是主动出站 HTTP，不依赖局域网。
-- 若要云端大屏显示电脑本地视频/真实摄像头，按仓库原有方案使用 `simulator/frp/frpc.toml.example` 复制为 `frpc.toml`、填写服务器地址与 token、放入 `frpc` 可执行文件后启动隧道（映射 8100、8200~8203）；演示前先确认云端 frps 与隧道正常。也可改用仓库 README 中的「ESP32 定时 JPEG 直传」方案，不依赖本机中转与 frp。
+- 若要云端大屏显示电脑本地视频/真实摄像头，**FRP 已废弃，不再使用 frp 模板或隧道**：请使用 edge-kit 主动出站方案——Ubuntu VM 运行 `deploy/edge-kit/gateway` 转发数据、运行 `deploy/edge-kit/video/push_camera.sh` 将 Windows MJPEG（`8200~8203`）转 H.264 推送到云端 MediaMTX RTSP，再经 HLS 接入大屏（见 `deploy/edge-kit/README.md` 与 `deploy/edge-kit/server/HLS_SCREEN.md`）；也可改用仓库 README 中的「ESP32 定时 JPEG 直传」方案，不依赖本机中转或任何隧道。
 - 注意：线上是课程演示实例，数据与密码为演示配置，不要用于正式环境。
 
 ### 方案 2：使用自己的云服务器（Ubuntu）

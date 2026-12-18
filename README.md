@@ -1,6 +1,6 @@
 # 微农云智（micro-farm）
 
-微农园智慧农业管理平台（物联网课程综合项目，v1.0.0）。基于 **Python 3.10+ / Flask 3 / SQLite / 原生 HTML·CSS·JS·Canvas**，配合 ESP32-S3 传感器节点、ESP32-S3 摄像头节点、电脑端本地模拟器与边缘网关，完成设备上报、环境监测大屏、告警与灌溉控制、视频监控、病虫害识别、用户权限与审计的完整闭环。
+微农园智慧农业管理平台（物联网课程综合项目，v1.0.1）。基于 **Python 3.10+ / Flask 3 / SQLite / 原生 HTML·CSS·JS·Canvas**，配合 ESP32-S3 传感器节点、ESP32-S3 摄像头节点、电脑端本地模拟器与边缘网关，完成设备上报、环境监测大屏、告警与灌溉控制、视频监控、病虫害识别、用户权限与审计的完整闭环。
 
 - 完整文档索引：[docs/README.md](docs/README.md)
 - 学校 Ubuntu 服务器一键部署：[deploy/school-server/README.md](deploy/school-server/README.md)
@@ -22,14 +22,14 @@ gunicorn + Flask（仅监听 127.0.0.1:8000）→ SQLite（单文件，默认 ap
    │ 轮询 → GET  /api/devices/<sn>/commands + ack       │
    └────────────────────────────────────────────────────┘
         ▲
-        │ 摄像头（服务器主动拉流 /stream + /capture，或设备定时 JPEG 直传）
-   电脑端统一摄像头服务（本地视频 8200~8203 / 真实 ESP32 中转 8100）
-        ▲
-        │ 可选：frp 内网穿透 / 边缘网关（离线队列、多协议链路）/ MediaMTX HLS
+        │ 数据：Windows 模拟器 → Ubuntu VM 边缘网关（HTTP 主动推送，SQLite 离线队列）
+        │ 视频：Windows MJPEG(8200~8203) → VM FFmpeg 推流 → 云端 MediaMTX RTSP(8554) → HLS
+        │ 备选：ESP32 定时 JPEG 直传 / 普通 MJPEG 同源代理（本机调试）
 ```
 
-- 设备上报为**设备主动出站**，热点/局域网 NAT 不影响，可直接连接服务器；
-- 摄像头支持两条路径：普通 MJPEG 流由 Flask 同源代理；ESP32 直传模式由设备携带独立 `CAMERA_TOKEN` 定时 POST JPEG，服务器只保留最新帧；
+- 设备上报为**设备主动出站**，热点/局域网 NAT 不影响，可直接连接服务器；边缘网关先写 SQLite 队列再主动转发云端；
+- 视频当前链路为 **Windows MJPEG → Ubuntu VM FFmpeg → 云端 RTSP → HLS**；另支持 ESP32 定时 JPEG 直传（独立 `CAMERA_TOKEN`）与普通 MJPEG 同源代理；
+- **FRP 已废弃**：仓库不再提供 frpc/frps 模板、隧道启动脚本，运行时不依赖任何内网穿透配置；迁移方式见下文「FRP 已废弃与迁移方式」；
 - 大屏默认汇总展示所有**公开**农园；管理端按 `farm_id` 隔离，非管理员仅能访问公开或自有园区；
 - 电脑端模拟器支持配置驱动、物理模型、故障注入、场景回放与 WiFi/ZigBee/LoRa/RS485 多协议链路仿真。
 
@@ -68,8 +68,8 @@ micro-farm/
 │   ├── requirements.lock       # 锁定依赖（pip freeze，兼容 Python 3.10/3.12）
 │   ├── templates/              # screen.html / login.html / dashboard.html / ops.html
 │   ├── static/                 # 样式、脚本、本地 Bootstrap 5、HLS 播放器、离线占位图
-│   ├── tests/                  # pytest 用例（151 条，临时 SQLite，不依赖外部服务）
-│   ├── tools/                  # 分组初始化、frp 模板等辅助工具
+│   ├── tests/                  # pytest 用例（152 条，临时 SQLite，不依赖外部服务）
+│   ├── tools/                  # 分组初始化、夜间检查点等辅助工具
 │   └── deploy/                 # 历史演示环境 systemd / nginx 模板
 ├── deploy/
 │   ├── school-server/          # 学校 Ubuntu 服务器一键部署套件（推荐部署入口）
@@ -159,9 +159,9 @@ cd app
 TEST_DB_BACKEND=sqlite pytest -q
 ```
 
-- 测试统一使用临时 SQLite 数据库，不连接外部服务；当前共 **151 条**用例，Linux 下全部通过（约 1~2 分钟）；
+- 测试统一使用临时 SQLite 数据库，不连接外部服务；当前共 **152 条**用例，Linux 下全部通过（约 1~2 分钟）；
 - 覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF（元数据/重定向）防护、XSS 转义、园区/设备/遥测/阈值告警、看板/历史/CSV、灌溉防重放与设备回执、直传摄像头 Token/最新帧/断线保留、用户管理与删除规则、病虫害识别、审计与 SQL 注入；
-- 另含模拟器配置/物理模型/故障注入/场景回放、LoRa/ZigBee/RS485/WiFi 多协议链路、边缘网关队列与鉴权、systemd 单元与 Wokwi 引脚一致性测试；
+- 另含模拟器配置/物理模型/故障注入/场景回放、LoRa/ZigBee/RS485/WiFi 多协议链路、边缘网关队列与鉴权、systemd 单元与 Wokwi 引脚一致性测试，以及运行时/默认启动脚本不再引用 FRP 的回归测试；
 - 部分 Unix PTY / systemd 相关用例在 Windows 上会自动跳过；
 - CI 配置见 [.github/workflows/tests.yml](.github/workflows/tests.yml)（Python 3.10 与 3.12）。
 
@@ -172,7 +172,25 @@ TEST_DB_BACKEND=sqlite pytest -q
 - **接线、烧录与协议**：见 [hardware/README.md](hardware/README.md) 与 [docs/hardware-pinmap.md](docs/hardware-pinmap.md)。
 - **Wokwi 仿真**：见 [wokwi/README.md](wokwi/README.md)。
 - **电脑端模拟器**：见 [simulator/README.md](simulator/README.md)；支持配置驱动、故障注入、场景回放、多协议链路与本地视频服务；启动前可设置 `DEVICE_API_TOKEN` 以匹配服务端设备鉴权。
-- **frp 内网穿透**：仓库仅保留 `*.toml.example` 模板与 `frps.service`；本地 `frpc.toml`、`frpc.exe`、视频与日志均已忽略。
+- **FRP 已废弃**：`simulator/frp/`、`simulator/2-启动frp隧道.bat`、`app/tools/frp/` 已删除；当前数据与视频均通过边缘网关/FFmpeg 主动出站，详见下一节。
+
+## FRP 已废弃与迁移方式
+
+按最新 PPT 规划，**FRP 内网穿透方案已废弃**；仓库不再包含 frpc/frps 模板、服务单元或隧道启动脚本，运行时与默认启动脚本也不调用 frpc/frps。
+
+当前替代链路：
+
+- **数据链路**：Windows 模拟器（或设备）→ Ubuntu VM 边缘网关（`deploy/edge-kit/gateway`，先写 SQLite 离线队列）→ 云端 Flask HTTP 主动推送；
+- **视频链路**：Windows 本地视频/摄像头 MJPEG（`8200~8203`）→ Ubuntu VM FFmpeg（`deploy/edge-kit/video/push_camera.sh`）→ 云端 MediaMTX RTSP（`8554`，鉴权）→ HLS（`8888` 或 nginx 同源 `/hls/` 反代）；
+- **备选链路**：ESP32 定时 JPEG 直传（`hardware/camera/upload_main.py` 或单板综合固件，独立 `CAMERA_TOKEN`）；本机调试可直接使用 MJPEG 同源代理。
+
+迁移步骤：
+
+1. 不再复制或启动 frpc/frps 配置与隧道脚本；旧 `simulator/2-启动frp隧道.bat`、`simulator/frp/`、`app/tools/frp/` 已从仓库移除；
+2. 数据侧：在 VM 部署 `deploy/edge-kit/gateway` 并启动 `run_gateway.sh` 或 systemd 服务，将模拟器/设备的 `SERVER_URL` 指向 VM 网关（默认 `:8080`），由网关统一主动转发云端；
+3. 视频侧：按 `deploy/edge-kit/video/video.env.example` 配置 `video.env`，运行 `deploy/edge-kit/video/push_camera.sh` 将 Windows MJPEG 拉流转 H.264 推送到云端 MediaMTX，按 `deploy/edge-kit/server/HLS_SCREEN.md` 接入大屏 HLS；
+4. 如仍使用 `SMU实景摄像头` 旧记录，重新执行 `python tools/setup_groups.py` 可把旧的 `127.0.0.1:8100` 本机中转地址迁移为 ESP32 直传模式（保留已有 Token）；
+5. 生产 ECS 上原 `frps` 服务属于历史运维状态，本次仅清理仓库代码与文档、未操作服务器；如需下线请由运维按变更流程单独处理。
 
 ## 环境变量（常用）
 
@@ -194,7 +212,7 @@ TEST_DB_BACKEND=sqlite pytest -q
 
 ## 安全说明
 
-- 仓库不包含真实 frp token、WiFi 密码、SSH 私钥、`.env`、数据库、上传文件或 wheel；相关位置只提供 `.example` 模板与占位符；
+- 仓库不包含真实 Token、WiFi 密码、SSH 私钥、`.env`、数据库、上传文件或 wheel；相关位置只提供 `.example` 模板与占位符；
 - 未配置 `SECRET_KEY` 时自动生成随机密钥并持久化（权限 600），不会使用固定默认密钥；
 - 设备接口（心跳、遥测、指令轮询/回执）支持 `DEVICE_API_TOKEN` 常量时间校验；学校部署默认启用；
 - 摄像头直传接口使用独立 `CAMERA_TOKEN`（仅存 SHA-256 哈希）与大小/JPEG 魔数校验；
@@ -211,6 +229,7 @@ TEST_DB_BACKEND=sqlite pytest -q
 - 摄像头默认允许局域网地址（便于 ESP32/本地视频源演示），对不可信网络请设置 `CAMERA_BLOCK_PRIVATE_NETWORKS=1`；
 - `/api/weather` 依赖外部 open-meteo，离线时自动回退到本站传感器最新读数；
 - HLS 直播需自行接入 MediaMTX 等流媒体服务，nginx 配置仅保留 `/hls/` 反代占位；
+- FRP 已废弃，但生产 ECS 上历史 `frps` 服务是否仍运行取决于运维现状；仓库代码与部署链路均不再依赖该服务；
 - 会话为 Flask 签名 Cookie，禁用/降权用户不会立即踢出已登录会话（默认会话有效期 2 小时，可通过重新登录或缩短有效期控制）；
 - 默认演示账号密码为公开约定值，部署后必须立即修改。
 

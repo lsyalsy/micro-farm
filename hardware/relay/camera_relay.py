@@ -4,7 +4,7 @@
 部署位置：与摄像头同一局域网的 Windows / Ubuntu / 树莓派 / Ubuntu 虚拟机。
 网络要求：
   - 能访问每路摄像头的 MJPEG 地址（通常 http://<ESP32_IP>:81/stream）；
-  - 能主动访问服务器 80 端口，不需要公网 IP、frp 或端口映射。
+  - 能主动访问服务器 80 端口，不需要公网 IP 或端口映射。
 
 配置：复制 cameras.example.json 为 cameras.local.json，填写 camera_id/token/source。
 运行：python camera_relay.py --config cameras.local.json

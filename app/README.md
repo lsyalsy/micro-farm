@@ -72,22 +72,22 @@ $env:DB_BACKEND="sqlite"
 
 ### 3.1 真实 ESP32 摄像头（SMU微农园）
 
-**推荐：定时 JPEG 直传，无需电脑中转或 frp。** 在管理端新建“ESP32 定时直传 JPEG”摄像头，取得 `camera_id` 与一次性 Token，将 `hardware/camera/upload_main.py` 复制为 `*.local.py` 并填写 WiFi、服务器和 Token。设备每 5 秒上传 QVGA JPEG；服务器只覆盖 `uploads/camera_<id>_latest.jpg`，不会逐帧写数据库。超过 45 秒无新帧显示离线并保留最后一帧。接口为：
+**推荐：定时 JPEG 直传，无需电脑中转或端口映射。** 在管理端新建“ESP32 定时直传 JPEG”摄像头，取得 `camera_id` 与一次性 Token，将 `hardware/camera/upload_main.py` 复制为 `*.local.py` 并填写 WiFi、服务器和 Token。设备每 5 秒上传 QVGA JPEG；服务器只覆盖 `uploads/camera_<id>_latest.jpg`，不会逐帧写数据库。超过 45 秒无新帧显示离线并保留最后一帧。接口为：
 
 - 设备上传：`POST /api/device/cameras/<id>/frame`，原始 JPEG 请求体，Header `Authorization: Bearer <token>`；
 - 最新画面：`GET /api/cameras/<id>/latest-frame`，响应头 `X-Camera-Online` 表示是否新鲜；
 - 手动抓拍/病虫害识别：复用服务器最新帧，不再反向连接设备。
 
-**回退：原网页图传 + 电脑中转/frp。** 烧录 `hardware/camera/main.py` 后提供：
+**回退：原网页图传 + 边缘推流（FRP 已废弃）。** 烧录 `hardware/camera/main.py` 后提供：
 
 - 实时流：`http://<ESP32_IP>:81/stream`
 - 单帧抓拍：`http://<ESP32_IP>/capture`（80 端口）
 
-云端部署时，ECS 无法直接访问热点/局域网内的摄像头，需要电脑端做中转与穿透：
+云端部署时不再使用 FRP 隧道，当前视频链路为 **Windows 本地 MJPEG（`8200~8203`）→ Ubuntu VM FFmpeg（`deploy/edge-kit/video/push_camera.sh`）→ 云端 MediaMTX RTSP（`8554`）→ HLS**；实时视频建议通过大屏 HLS 卡片或 ESP32 定时直传接入：
 
-1. 电脑与摄像头连接同一热点，运行 `simulator/3-启动真实摄像头中转.bat`，输入摄像头 IP，启动本机 `127.0.0.1:8100` 中转服务；
-2. 运行 `simulator/2-启动frp隧道.bat`，把本机 `8100` 映射到云服务器 `127.0.0.1:8100`；
-3. 平台 `SMU微农园` 下已预置摄像头 `SMU实景摄像头`，地址为 `http://127.0.0.1:8100/stream`，状态在线后大屏与工作台即可看到实时画面；
+1. 电脑与摄像头连接同一热点，可用 `simulator/3-启动真实摄像头中转.bat` 启动本机 `127.0.0.1:8100` 中转服务（仅本机调试或作为推流源使用）；
+2. 在 Ubuntu VM 上按 `deploy/edge-kit/video/video.env.example` 配置 `video.env`，运行 `deploy/edge-kit/video/push_camera.sh`，由 FFmpeg 拉取 Windows MJPEG 并主动推送到云端 MediaMTX；
+3. 按 `deploy/edge-kit/server/HLS_SCREEN.md` 配置大屏 HLS（默认路径 `cam/cam1`）；如只需定时画面，优先使用上文的 ESP32 定时 JPEG 直传；
 4. “抓拍保存”调用 `/capture` 保存 JPEG 到 `uploads/`，“抓拍识别”直接进入病虫害识别。
 
 本地开发时也可以把摄像头地址填为局域网完整地址 `http://<IP>:81/stream`，平台会自动补全抓拍地址。
@@ -101,7 +101,7 @@ $env:DB_BACKEND="sqlite"
 
 1. 启动 `simulator/` 下的本地模拟器（双击 `1-启动模拟器与本地视频.bat`），本机 `127.0.0.1:8200` 提供与 ESP32 相同的 `/stream` 与 `/capture` 协议；
 2. 在模拟器面板（`http://127.0.0.1:8300`）“本地视频源”区域拖拽上传视频，上传后自动解码为按时间轴排列的 JPEG 数据包并按时间轴循环输出；
-3. 平台 `Computer微农园` 下 4 路摄像头地址已配置为 `http://127.0.0.1:8200/stream?c=1..4`，通过 frp 隧道映射后即可在云端大屏查看。
+3. 平台 `Computer微农园` 下 4 路摄像头地址已配置为 `http://127.0.0.1:8200/stream?c=1..4`；云端观看请由 VM 运行 `deploy/edge-kit/video/push_camera.sh` 拉取 MJPEG 并推送到云端 MediaMTX（RTSP → HLS），不再使用 FRP 映射。
 
 ### 3.3 HLS 播放地址（香港服务器）
 
@@ -110,7 +110,7 @@ HLS 播放路径统一按摄像头路径 `cam/cam1` 核对：
 - 播放列表：`http://8.210.39.250:8888/cam/cam1/index.m3u8`（若使用 nginx 80 端口同源反代则为 `http://8.210.39.250/cam/cam1/index.m3u8`，详见 `deploy/edge-kit/server/HLS_SCREEN.md`）
 - 页面预览：`http://8.210.39.250:8888/cam/cam1/`
 
-> 若通过 `farm_id` 或摄像头配置变更推流路径，请保持 `cam/cam1` 这一路径一致，避免文档与播放器地址不一致。
+> 当前视频链路为 Windows MJPEG → VM FFmpeg → 云端 RTSP → HLS，FRP 已废弃；若通过 `farm_id` 或摄像头配置变更推流路径，请保持 `cam/cam1` 这一路径一致，避免文档与播放器地址不一致。
 
 ## 4. 目录结构
 
@@ -132,15 +132,16 @@ app/
 │   ├── favicon.svg
 │   ├── camera-offline.jpg
 │   └── video1.svg ~ video4.svg
-├── tests/                # 151 条 pytest 用例（临时 SQLite，不依赖外部服务）
+├── tests/                # 152 条 pytest 用例（临时 SQLite，不依赖外部服务）
 │   ├── test_app.py       # 后端接口与功能（含跨农园隔离、摄像头直传、性能回归）
 │   ├── test_security.py  # 安全项：上传、Cookie、SSRF、设备鉴权、越权、XSS
+│   ├── test_cleanup.py   # 运行时/默认启动脚本不再引用 FRP 的回归检查
 │   ├── test_simulator.py / test_simulator_hardening.py / test_protocols.py
 │   ├── test_hardware_pins.py / test_hls.py / test_ui_mobile.py / test_edge_systemd.py
 │   └── test_parity_features.py
 ├── tools/
 │   ├── setup_groups.py         # 双微农园分组初始化脚本
-│   └── frp/                    # frps 模板与 systemd 单元模板
+│   └── git_checkpoint.py       # 夜间 Git 检查点与敏感信息拦截
 ├── deploy/
 │   ├── microfarm.service       # systemd + gunicorn
 │   └── nginx-microfarm.conf    # nginx 80 端口反向代理
@@ -157,7 +158,7 @@ cd app
 TEST_DB_BACKEND=sqlite pytest -q
 ```
 
-测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 **151 条**用例，Linux 下全部通过（约 1~2 分钟；部分 Unix PTY / systemd 用例在 Windows 上跳过），覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF 防护、XSS 转义、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
+测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 **152 条**用例，Linux 下全部通过（约 1~2 分钟；部分 Unix PTY / systemd 用例在 Windows 上跳过），覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF 防护、XSS 转义、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入、FRP 清理回归，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
 
 ## 6. 主要接口
 

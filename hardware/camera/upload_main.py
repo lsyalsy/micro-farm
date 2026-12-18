@@ -3,7 +3,7 @@
 
 与原 main.py 的 cam.stream() 网页图传并存：
   - main.py        ：局域网 MJPEG 图传 /capture，可随时烧回；
-  - upload_main.py ：本文件，设备主动 POST JPEG，不需要电脑中转或 frp。
+  - upload_main.py ：本文件，设备主动 POST JPEG，不需要电脑中转或端口映射。
 
 第一次使用：
   1. 先在平台管理端切换到 SMU微农园 → 视频监控 → 新建摄像头；

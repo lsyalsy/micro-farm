@@ -63,8 +63,6 @@ hardware/camera/probe_camera.py
 .env
 .env.*
 !.env.example
-frpc.toml
-frps.toml
 *.pem
 *.key
 *.p12
@@ -74,8 +72,6 @@ id_ed25519*
 *.token
 
 # 第三方二进制与大体积压缩包
-frpc.exe
-frps.exe
 *.zip
 *.7z
 *.rar

@@ -2365,10 +2365,10 @@ def register_routes(app: Flask):
             "hls": screen_hls_payload(app.config),
             "system": {
                 "stack": "采集终端通过统一 HTTP 协议接入；服务端 Flask + SQLite + gunicorn + nginx；前端原生 JS + Canvas",
-                "link": "采集终端 → HTTP 遥测与心跳 → Flask 入库；执行器轮询指令并 ACK；视频经流媒体服务/frp 或定时图片上传接入",
+                "link": "采集终端 → 边缘网关 HTTP 主动推送 → Flask 入库；执行器轮询指令并 ACK；视频经 Windows MJPEG → VM FFmpeg → RTSP/HLS 或定时图片上传接入",
                 "period": "遥测与心跳按终端配置周期上报，指令定时轮询；大屏 3 秒刷新，图片画面约 5 秒更新",
                 "video": f"{cam_total} 路视频配置，当前在线 {cam_online} 路；支持 MJPEG 与定时图片画面",
-                "deploy": "香港 ECS · systemd 守护 · nginx 80 端口 · frps 7000；SQLite 数据文件与 uploads 持久化",
+                "deploy": "gunicorn 127.0.0.1:8000 · systemd 守护 · nginx 80 端口 · 边缘网关主动出站；SQLite 数据文件与 uploads 持久化",
             },
             "server_time": now_iso(),
         })
@@ -2676,7 +2676,7 @@ def register_routes(app: Flask):
             except Exception:
                 limiter.release(lease)
                 execute("UPDATE camera SET status=0 WHERE camera_id=?", (camera_id,))
-                return fail(50301, "摄像头当前不可用，请检查设备或 FRP 隧道", 503)
+                return fail(50301, "摄像头当前不可用，请检查设备或视频推流链路", 503)
 
             def generate_snapshot():
                 try:

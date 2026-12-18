@@ -189,7 +189,7 @@
           <form id="cameraForm" class="form-grid">
             <input id="cameraId" type="hidden">
             <label>选择已有摄像头<select id="cameraPick"><option value="">＋ 新建摄像头</option></select></label>
-            <label>接入模式<select id="cameraSource"><option value="stream">普通视频流 / frp 中转</option><option value="upload">ESP32 定时直传 JPEG</option></select></label>
+            <label>接入模式<select id="cameraSource"><option value="stream">普通视频流（MJPEG）</option><option value="upload">ESP32 定时直传 JPEG</option></select></label>
             <label>名称<input id="cameraName" placeholder="微农园全景" required></label>
             <label id="cameraUrlLabel">摄像头 IP / 视频流地址<input id="cameraUrl" placeholder="只填 IP，如 10.201.252.185；也可填 http://IP:81/stream"></label>
             <label>分辨率<input id="cameraRes" placeholder="QVGA 320×240 / ESP32 定时 JPEG"></label>

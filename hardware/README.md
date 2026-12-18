@@ -133,12 +133,12 @@ CAMERA_TOKEN = "paste-upload-token-here"
 
 默认 QVGA 320×240、5 秒一帧，服务器限制 2MB/帧；超过 45 秒没有新帧即显示离线，最后一帧保留并压暗。断网时不积压照片，恢复后下一轮继续上传。若 `CAPTURE_MODE="auto"` 无法拍照，按串口 `[API]` 方法清单调整为 `snapshot` 或 `capture`，并保留完整错误信息。
 
-### 方式 B：原网页图传 + 电脑中转/frp（保留作回退）
+### 方式 B：原网页图传 + 本机中转/边缘推流（保留作回退；FRP 已废弃）
 
 1. 修改 `camera/main.py` 顶部 `SSID` / `PASSWORD`，保存为设备上的 `main.py` 并运行；
 2. LCD 和串口显示 IP，例如 `192.168.43.10`；浏览器打开 `http://192.168.43.10:81/stream` 可验证图传；
-3. 云端部署时，电脑运行 `simulator/3-启动真实摄像头中转.bat` 输入摄像头 IP，再运行 `simulator/2-启动frp隧道.bat`，把本机 8100 映射到服务器 `127.0.0.1:8100`；
-4. 平台 `SMU实景摄像头` 使用 `http://127.0.0.1:8100/stream`。本地开发也可直接填 `http://<摄像头IP>:81/stream`（只填 IP 会自动补全 81 端口和 80 端口抓拍地址）。
+3. 云端部署时不再使用 FRP 隧道：电脑可运行 `simulator/3-启动真实摄像头中转.bat` 启动本机 `127.0.0.1:8100` 中转（本机调试或推流源）；云端观看由 Ubuntu VM 运行 `deploy/edge-kit/video/push_camera.sh` 拉取 MJPEG 并推送到云端 MediaMTX RTSP，再经 HLS 接入大屏（详见 `deploy/edge-kit/README.md`）；也可直接使用方式 A 的 ESP32 定时 JPEG 直传；
+4. 本地开发可直接把摄像头地址填为 `http://<摄像头IP>:81/stream`（只填 IP 会自动补全 81 端口和 80 端口抓拍地址）；如保留旧 `SMU实景摄像头` 记录，执行 `app/tools/setup_groups.py` 可将其迁移为 ESP32 直传模式。
 
 > 原 ESP32 MJPEG 图传通常只稳定支持一个客户端。大屏和管理端同时打开时，如果画面卡住，先关闭其中一个页面再刷新。直传方式由设备主动上传，不受这个单客户端拉流限制。
 
@@ -152,22 +152,14 @@ CAMERA_TOKEN = "paste-upload-token-here"
 - 服务器 `microfarm-live.service`（127.0.0.1:8101）负责异步 ingest/broadcast，浏览器观看 `/live/stream/<id>`，不占用 gunicorn 视频线程；
 - 私有配置 `cameras.local.json`、`webcam.local.json` 含 Token，已被 `.gitignore` 忽略；公共模板只放 `cameras.example.json`。
 
-Windows 演示入口为仓库根目录 `启动明天演示.bat`，会检查并启动模拟器、frpc、USB 与 ESP32 中继。`start_relay.ps1` 只启动中继且避免重复进程。虚拟机中的硬件 `microfarm-relay.service` 已停止并禁用（2026-12-17 起演示改用模拟器）。
+Windows 下可运行 `simulator/3-启动真实摄像头中转.bat` 启动本机中继；`start_relay.ps1` 只启动尚未运行的中继实例并避免重复进程。虚拟机中的硬件 `microfarm-relay.service` 已停止并禁用（2026-12-17 起演示改用模拟器/边缘推流）。**FRP 已废弃**，原隧道模板与启动脚本已从仓库删除。
 
-### 方式 D：Ubuntu 虚拟机独立运行模拟器（脱离 Windows）
+### 方式 D：Ubuntu VM 边缘网关与视频推流（替代旧 VM 模拟器 + FRP）
 
-- 网络：VMware 桥接模式，VM 通过热点独立联网；当前地址 `10.220.56.179`（DHCP 可能变化，以 `ip -4 addr` 为准），SSH 用户 `lsy`。
-- 目录：`/home/lsy/microfarm-sim/`（模拟器、视频、frp）；Python 依赖为用户级安装的 `opencv-python-headless`、`numpy`。
-- 服务：`microfarm-sim.service`（遥测 + 8200–8203 视频）和 `microfarm-frpc.service`（四条视频 TCP 隧道），均已 `enable`；`loginctl` 的 `Linger=yes`，未登录桌面也会运行。
-- 常用命令：
-
-```bash
-systemctl --user status microfarm-sim microfarm-frpc
-systemctl --user restart microfarm-sim microfarm-frpc
-journalctl --user -u microfarm-sim -f
-```
-
-**虚拟机不等于内网穿透**：遥测、心跳、指令轮询由 VM 主动 HTTP 访问公网服务器，不需要 frp；云端通过 frp 的 `8200–8203` 端口回拉模拟视频，因此这 4 路视频仍依赖 frp。若以后把视频也改成主动推流，才可去掉 frp。Windows 与 VM 不要同时运行模拟器，否则会重复上报（按 `node_sn + sensor_code + ts` 去重）并争夺 frp 的远程端口；VM 已运行时，直接打开云端大屏即可，不必再执行 Windows 的启动脚本。
+- 数据：VM 运行 `deploy/edge-kit/gateway`（`run_gateway.sh` 或 `deploy/edge-kit/systemd/microfarm-gateway.service`），模拟器/设备指向 VM 网关，由网关写 SQLite 队列后主动 HTTP 转发云端；Windows 与 VM 不要同时运行模拟器，避免重复上报（按 `node_sn + sensor_code + ts` 去重）。
+- 视频：Windows 本地 MJPEG（`8200~8203`）→ VM `deploy/edge-kit/video/push_camera.sh`（FFmpeg 转 H.264）→ 云端 MediaMTX RTSP（`8554`）→ HLS；可用 `deploy/edge-kit/systemd/microfarm-pushcamera.service` 托管，凭据只填 VM 本地 `video/video.env`。
+- 常用命令见 `deploy/edge-kit/README.md` 与 `deploy/edge-kit/systemd/install_services.sh`。
+- **FRP 已废弃**：遥测、心跳、指令与视频均由 VM 主动出站到云端，不再需要 7000/8100/8200 端口映射或任何隧道服务；VM 已运行时直接打开云端大屏即可。
 
 2026-12-17 实测：课程 MicroPython 的 `cam.stream()` 约 5fps，`snapshot()` QVGA 约 2.6fps、QQVGA 约 4.4fps；USB 摄像头固定曝光 `-6`、480×270/JPEG60 后，云端观看约 30fps。ESP32 若要达到传感器标称的更高帧率，仍需匹配板级引脚的 ESP-IDF/Arduino 原生驱动，当前尚未替换 MicroPython 固件。
 
