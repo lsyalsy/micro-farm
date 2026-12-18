@@ -2225,16 +2225,17 @@ def register_routes(app: Flask):
         metric_placeholders = ",".join("?" for _ in all_metrics)
         farm_placeholders = ",".join("?" for _ in candidate_farms)
         metric_rows = query(
-            f"SELECT s.measure_type AS metric, r.farm_id, r.node_id, r.ts, r.value, r.unit, r.quality "
-            f"FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+            f"SELECT s.measure_type AS metric, r.farm_id, r.node_id, r.ts, r.value, r.unit, r.quality, "
+            f"r.reading_id FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
             f"WHERE r.ts>=? AND r.farm_id IN ({farm_placeholders}) "
-            f"AND s.measure_type IN ({metric_placeholders}) ORDER BY r.ts",
+            f"AND s.measure_type IN ({metric_placeholders}) ORDER BY r.ts, r.reading_id",
             tuple([cutoff] + candidate_farms + all_metrics))
         grouped: dict[tuple[str, int], list[dict]] = {}
         for row in metric_rows:
             grouped.setdefault((row["metric"], row["farm_id"]), []).append({
                 "ts": row["ts"], "value": row["value"], "unit": row["unit"],
-                "quality": row["quality"], "online": node_online.get(row["node_id"], False),
+                "quality": row["quality"], "reading_id": row["reading_id"],
+                "online": node_online.get(row["node_id"], False),
             })
         fresh = any(item["quality"] != 2 and item["online"]
                     for rows in grouped.values() for item in rows)
@@ -2260,10 +2261,11 @@ def register_routes(app: Flask):
             row = None
             trend_rows = []
             if source_rows:
-                row = max(source_rows, key=lambda r: (1 if r["online"] else 0, r["ts"]))
+                row = max(source_rows, key=lambda r: (
+                    1 if r["online"] else 0, r["ts"], r["reading_id"]))
                 trend_rows = sorted(
                     (r for r in source_rows if r["ts"] >= trend_cutoff),
-                    key=lambda r: r["ts"])
+                    key=lambda r: (r["ts"], r["reading_id"]))
             stale = bool(row and not row["online"])
             latest[metric] = {
                 "name": name,

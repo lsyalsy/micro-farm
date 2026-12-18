@@ -9,5 +9,5 @@ if "%CAMIP%"=="" set "CAMIP=192.168.43.10"
 echo ============================================================
 echo  SMU 真实摄像头中转：http://%CAMIP%:81/stream + :80/capture -^> 本机 127.0.0.1:8100
 echo ============================================================
-"%PY%" camera_service.py --source esp32 --host %CAMIP% --listen 8100
+"%PY%" camera_service.py --source esp32 --host "%CAMIP%" --listen 8100
 pause

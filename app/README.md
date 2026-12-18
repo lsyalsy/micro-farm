@@ -132,10 +132,10 @@ app/
 │   ├── favicon.svg
 │   ├── camera-offline.jpg
 │   └── video1.svg ~ video4.svg
-├── tests/                # 152 条 pytest 用例（临时 SQLite，不依赖外部服务）
+├── tests/                # 154 条 pytest 用例（临时 SQLite，不依赖外部服务）
 │   ├── test_app.py       # 后端接口与功能（含跨农园隔离、摄像头直传、性能回归）
 │   ├── test_security.py  # 安全项：上传、Cookie、SSRF、设备鉴权、越权、XSS
-│   ├── test_cleanup.py   # 运行时/默认启动脚本不再引用 FRP 的回归检查
+│   ├── test_cleanup.py   # FRP 清理与 Windows .bat 编码/换行回归检查
 │   ├── test_simulator.py / test_simulator_hardening.py / test_protocols.py
 │   ├── test_hardware_pins.py / test_hls.py / test_ui_mobile.py / test_edge_systemd.py
 │   └── test_parity_features.py
@@ -158,7 +158,7 @@ cd app
 TEST_DB_BACKEND=sqlite pytest -q
 ```
 
-测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 **152 条**用例，Linux 下全部通过（约 1~2 分钟；部分 Unix PTY / systemd 用例在 Windows 上跳过），覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF 防护、XSS 转义、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入、FRP 清理回归，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
+测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 **154 条**用例，Linux 下全部通过（约 1~2 分钟；部分 Unix PTY / systemd 用例在 Windows 上跳过），覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF 防护、XSS 转义、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入、FRP 清理与 Windows .bat 回归，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
 
 ## 6. 主要接口
 

@@ -1,6 +1,6 @@
 # 微农云智（micro-farm）
 
-微农园智慧农业管理平台（物联网课程综合项目，v1.0.1）。基于 **Python 3.10+ / Flask 3 / SQLite / 原生 HTML·CSS·JS·Canvas**，配合 ESP32-S3 传感器节点、ESP32-S3 摄像头节点、电脑端本地模拟器与边缘网关，完成设备上报、环境监测大屏、告警与灌溉控制、视频监控、病虫害识别、用户权限与审计的完整闭环。
+微农园智慧农业管理平台（物联网课程综合项目，v1.0.2）。基于 **Python 3.10+ / Flask 3 / SQLite / 原生 HTML·CSS·JS·Canvas**，配合 ESP32-S3 传感器节点、ESP32-S3 摄像头节点、电脑端本地模拟器与边缘网关，完成设备上报、环境监测大屏、告警与灌溉控制、视频监控、病虫害识别、用户权限与审计的完整闭环。
 
 - 完整文档索引：[docs/README.md](docs/README.md)
 - 学校 Ubuntu 服务器一键部署：[deploy/school-server/README.md](deploy/school-server/README.md)
@@ -68,7 +68,7 @@ micro-farm/
 │   ├── requirements.lock       # 锁定依赖（pip freeze，兼容 Python 3.10/3.12）
 │   ├── templates/              # screen.html / login.html / dashboard.html / ops.html
 │   ├── static/                 # 样式、脚本、本地 Bootstrap 5、HLS 播放器、离线占位图
-│   ├── tests/                  # pytest 用例（152 条，临时 SQLite，不依赖外部服务）
+│   ├── tests/                  # pytest 用例（154 条，临时 SQLite，不依赖外部服务）
 │   ├── tools/                  # 分组初始化、夜间检查点等辅助工具
 │   └── deploy/                 # 历史演示环境 systemd / nginx 模板
 ├── deploy/
@@ -159,7 +159,7 @@ cd app
 TEST_DB_BACKEND=sqlite pytest -q
 ```
 
-- 测试统一使用临时 SQLite 数据库，不连接外部服务；当前共 **152 条**用例，Linux 下全部通过（约 1~2 分钟）；
+- 测试统一使用临时 SQLite 数据库，不连接外部服务；当前共 **154 条**用例，Linux 下全部通过（约 1~2 分钟）；
 - 覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF（元数据/重定向）防护、XSS 转义、园区/设备/遥测/阈值告警、看板/历史/CSV、灌溉防重放与设备回执、直传摄像头 Token/最新帧/断线保留、用户管理与删除规则、病虫害识别、审计与 SQL 注入；
 - 另含模拟器配置/物理模型/故障注入/场景回放、LoRa/ZigBee/RS485/WiFi 多协议链路、边缘网关队列与鉴权、systemd 单元与 Wokwi 引脚一致性测试，以及运行时/默认启动脚本不再引用 FRP 的回归测试；
 - 部分 Unix PTY / systemd 相关用例在 Windows 上会自动跳过；

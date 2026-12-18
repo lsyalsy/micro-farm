@@ -11,6 +11,7 @@
 !/README.md
 !/LICENSE
 !/.gitignore
+!/.gitattributes
 !/start_demo.py
 !/启动演示.bat
 !/停止演示.bat

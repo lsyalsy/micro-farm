@@ -55,3 +55,16 @@ def test_runtime_and_default_scripts_do_not_reference_frp():
     # 文档已明确标注废弃与替代链路
     assert "FRP 已废弃" in (ROOT / "README.md").read_text(encoding="utf-8")
     assert "FRP 已废弃" in (ROOT / "docs" / "ppt-feature-parity.md").read_text(encoding="utf-8")
+
+
+def test_windows_bat_files_use_crlf_utf8_and_chcp65001():
+    """Windows 本地 .bat 启动脚本使用 CRLF、UTF-8（无 BOM）并切换 UTF-8 代码页。"""
+    bats = [p for p in ROOT.rglob("*.bat") if ".git" not in p.parts]
+    assert bats, "未找到任何 .bat 启动脚本"
+    for path in bats:
+        raw = path.read_bytes()
+        assert not raw.startswith(b"\xef\xbb\xbf"), f"{path.relative_to(ROOT)} 不应带 UTF-8 BOM"
+        text = raw.decode("utf-8")
+        assert "\r\n" in text and "\n" not in text.replace("\r\n", ""), (
+            f"{path.relative_to(ROOT)} 必须使用 CRLF 换行")
+        assert "chcp 65001" in text, f"{path.relative_to(ROOT)} 缺少 chcp 65001"

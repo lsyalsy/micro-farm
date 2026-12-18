@@ -858,6 +858,31 @@ def test_snapshot_stream_stops_after_failures(monkeypatch):
 
 
 
+def test_screen_dashboard_same_timestamp_prefers_latest_reading(app, client):
+    """同一指标同一时间戳存在多条读数时，最新写入（reading_id 最大）应胜出。"""
+    con = dbx.connect(app.config)
+    try:
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        sensor = con.execute(
+            "SELECT s.sensor_id, s.node_id, n.farm_id FROM sensor s "
+            "JOIN sensor_node n ON n.node_id=s.node_id "
+            "WHERE s.measure_type='soil_ph' AND n.farm_id=1 LIMIT 1").fetchone()
+        con.execute("UPDATE sensor_node SET status=1, last_heartbeat=? WHERE node_id=?",
+                    (ts, sensor["node_id"]))
+        for uid, value in (("same-ts-old", 6.1), ("same-ts-new", 7.2)):
+            con.execute(
+                "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+                "VALUES (?,?,?,?,?,?, 'pH', 0)",
+                (uid, sensor["sensor_id"], sensor["node_id"], sensor["farm_id"], ts, value))
+        con.commit()
+    finally:
+        con.close()
+    body = client.get("/api/screen/dashboard?farm_id=1").get_json()
+    assert body["latest"]["soil_ph"]["value"] == 7.2
+    points = body["trends"]["soil_ph"]
+    assert points and points[-1]["value"] == 7.2
+
+
 def test_screen_offline_device_metrics_marked_stale_and_not_fresh(app, client):
     """读数仍在新鲜期内但设备离线：顶部状态等待、在线数 0，指标降级标记过期。"""
     con = dbx.connect(app.config)

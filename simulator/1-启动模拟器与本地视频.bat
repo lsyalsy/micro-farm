@@ -11,7 +11,7 @@ echo  本地视频服务: http://127.0.0.1:8200 （供本机调试或 VM 边缘�
 echo  上传到平台服务器: %SERVER_URL%
 echo  如需连接远程服务器，请先 set SERVER_URL=http://你的服务器地址
 echo ============================================================
-start "Computer微农园-模拟器" "%PY%" computer_simulator.py --url %SERVER_URL% %*
+start "Computer微农园-模拟器" "%PY%" computer_simulator.py --url "%SERVER_URL%" %*
 timeout /t 2 /nobreak >nul
 start "" "http://127.0.0.1:8300"
 exit /b 0

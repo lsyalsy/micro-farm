@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="v1.0.1"
+VERSION="v1.0.2"
 REF=""
 OUTPUT_DIR="$REPO_ROOT/dist"
 
@@ -13,9 +13,9 @@ info() { echo "[信息] $*"; }
 
 usage() {
   cat <<'EOF'
-用法：build_release.sh [--version v1.0.1] [--ref <git-ref>] [--output DIR]
+用法：build_release.sh [--version v1.0.2] [--ref <git-ref>] [--output DIR]
 
-  --version VER   版本号，决定输出文件名 micro-farm-<VER>-source.zip（默认 v1.0.1）
+  --version VER   版本号，决定输出文件名 micro-farm-<VER>-source.zip（默认 v1.0.2）
   --ref REF       构建所用 git ref（默认优先使用 tag/分支 <version>，不存在则用 HEAD）
   --output DIR    输出目录（默认仓库根目录 dist/）
 EOF
