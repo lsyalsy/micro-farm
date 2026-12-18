@@ -300,6 +300,7 @@ function renderCameras(cams) {
   const grid = $("cameraGrid");
   const activeIds = new Set(cams.map((cam) => Number(cam.camera_id)));
   Array.from(grid.children).forEach((tile) => {
+    if (tile.dataset.hls === "1") return;
     if (!activeIds.has(Number(tile.dataset.id))) {
       stopCameraFeed(tile.querySelector(".cam-feed"));
       tile.remove();
@@ -825,6 +826,7 @@ async function load() {
     renderSensors(body.latest);
     renderAlerts(body.alerts, fresh);
     renderDevice(body.device, body.system);
+    if (window.ScreenHls) window.ScreenHls.configure(body.hls);
     drawAll(body);
   } catch (err) {
     if (seq !== state.dashboardSeq) return;

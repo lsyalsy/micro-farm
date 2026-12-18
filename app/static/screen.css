@@ -156,8 +156,18 @@ a.ghost-btn{text-decoration:none;display:inline-flex;align-items:center}
 .video-card figcaption i{width:6px;height:6px;border-radius:50%;background:var(--red);flex:0 0 6px}
 .video-card.online figcaption i{background:var(--green);animation:pulse 1.8s infinite}
 .video-card .cam-tag{position:absolute;right:7px;top:6px;z-index:3;font-size:8.5px;color:#bfe9e2;background:rgba(3,15,17,.55);border:1px solid rgba(255,255,255,.12);border-radius:99px;padding:1px 7px;letter-spacing:.04em;backdrop-filter:blur(2px)}
-.video-card:fullscreen{border-radius:0;background:#000;aspect-ratio:auto;width:100vw;height:100vh}
+.video-card[hidden]{display:none}
+.video-card .hls-video{width:100%;height:100%;object-fit:cover;display:block;background:#000;opacity:0;transition:opacity .35s;filter:saturate(.95) brightness(.92)}
+.video-card.online .hls-video{opacity:1}
+.hls-card .cam-offline{background-image:radial-gradient(circle at 50% 42%,rgba(10,38,35,.72),rgba(3,12,14,.92));filter:none}
+.hls-card .cam-offline span small{display:block}
+.hls-card .cam-offline span b{font-size:13px;letter-spacing:.18em}
+.hls-card.loading .cam-offline span b{color:#bfe9e2}
+.hls-card:not(.online) figcaption i{background:var(--red)}
+.video-card:fullscreen{border-radius:0;background:#000;aspect-ratio:auto;width:100vw;height:100vh;cursor:default}
 .video-card:fullscreen .cam-feed,.video-card:fullscreen .cam-offline{height:100vh}
+.video-card:fullscreen .hls-video{height:100vh;object-fit:contain}
+.hls-card.online{cursor:zoom-in}
 @keyframes pulse{0%,100%{opacity:1}50%{opacity:.35}}
 .chart-panel{min-height:0}
 .chart-panel canvas{flex:1;width:100%;min-height:0;display:block;padding:3px 10px 6px}
