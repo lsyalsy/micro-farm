@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "author": "micro-farm",
+  "editor": "wokwi",
+  "parts": [
+    {
+      "type": "board-esp32-s3-devkitc-1",
+      "id": "esp",
+      "top": 0,
+      "left": 0,
+      "attrs": { "env": "micropython-20260406-v1.28.0", "flashSize": "8" }
+    },
+    { "type": "wokwi-dht22", "id": "dht1", "top": -180, "left": -140, "attrs": { "temperature": "24", "humidity": "55" } },
+    { "type": "wokwi-photoresistor-sensor", "id": "ldr1", "top": -180, "left": -20, "attrs": { "lux": "32000" } },
+    { "type": "wokwi-potentiometer", "id": "soil1", "top": -180, "left": 120, "attrs": { "value": "1023" } },
+    { "type": "wokwi-ds18b20", "id": "ds1", "top": -180, "left": 250, "attrs": { "temperature": "21.5" } },
+    { "type": "wokwi-neopixel", "id": "rgb1", "top": 220, "left": -160, "attrs": {} },
+    { "type": "wokwi-relay-module", "id": "relay1", "top": 220, "left": 40, "attrs": { "transistor": "pnp" } },
+    { "type": "wokwi-ili9341", "id": "lcd1", "top": 220, "left": 260, "attrs": {} },
+    { "type": "wokwi-resistor", "id": "r1", "top": 90, "left": 250, "attrs": { "resistance": "4700" } }
+  ],
+  "connections": [
+    [ "esp:TX", "$serialMonitor:RX", "", [] ],
+    [ "esp:RX", "$serialMonitor:TX", "", [] ],
+
+    [ "dht1:VCC", "esp:3V3.1", "red", [ "v0" ] ],
+    [ "dht1:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "dht1:SDA", "esp:4", "green", [ "h0" ] ],
+
+    [ "ldr1:VCC", "esp:3V3.1", "red", [ "v0" ] ],
+    [ "ldr1:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "ldr1:AO", "esp:5", "orange", [ "h0" ] ],
+
+    [ "soil1:VCC", "esp:3V3.1", "red", [ "v0" ] ],
+    [ "soil1:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "soil1:SIG", "esp:6", "orange", [ "h0" ] ],
+
+    [ "ds1:VCC", "esp:3V3.1", "red", [ "v0" ] ],
+    [ "ds1:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "ds1:DQ", "esp:7", "yellow", [ "h0" ] ],
+    [ "ds1:DQ", "r1:1", "yellow", [ "h0" ] ],
+    [ "r1:2", "esp:3V3.1", "red", [ "v0" ] ],
+
+    [ "rgb1:VDD", "esp:3V3.1", "red", [ "v0" ] ],
+    [ "rgb1:VSS", "esp:GND.1", "black", [ "v0" ] ],
+    [ "rgb1:DIN", "esp:16", "green", [ "h0" ] ],
+
+    [ "relay1:VCC", "esp:3V3.1", "red", [ "v0" ] ],
+    [ "relay1:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "relay1:IN", "esp:45", "purple", [ "h0" ] ],
+
+    [ "lcd1:VCC", "esp:3V3.1", "red", [ "v0" ] ],
+    [ "lcd1:GND", "esp:GND.1", "black", [ "v0" ] ],
+    [ "lcd1:SCK", "esp:21", "blue", [ "h0" ] ],
+    [ "lcd1:MOSI", "esp:47", "blue", [ "h0" ] ],
+    [ "lcd1:MISO", "esp:48", "blue", [ "h0" ] ],
+    [ "lcd1:CS", "esp:42", "blue", [ "h0" ] ],
+    [ "lcd1:D/C", "esp:41", "blue", [ "h0" ] ],
+    [ "lcd1:RST", "esp:EN", "blue", [ "h0" ] ],
+    [ "lcd1:LED", "esp:14", "orange", [ "h0" ] ]
+  ],
+  "dependencies": {}
+}

@@ -74,6 +74,9 @@ async function loadMe() {
   $$(".nav-item[data-perm]").forEach((btn) => {
     btn.hidden = !hasPerm(btn.dataset.perm);
   });
+  if ($("simulateBtn")) {
+    $("simulateBtn").hidden = !(hasPerm("farm:edit") || hasPerm("irrigation:control"));
+  }
 }
 
 /* ------------------------------ 工作台 ------------------------------ */
@@ -98,14 +101,16 @@ async function loadOverview() {
       <strong>${esc(a.alarm_type)} · 等级 ${a.level}</strong>
       <div>${esc(a.message || "")}</div>
       <small>${esc(a.created_at || "")} ${a.node_sn ? "· 节点 " + esc(a.node_sn) : ""}</small>
-      <button class="ghost-btn ack-btn" data-id="${a.alarm_id}" type="button">确认告警</button>
+      ${hasPerm("alarm:ack") ? `<button class="ghost-btn ack-btn" data-id="${a.alarm_id}" type="button">确认告警</button>` : ""}
     </div>`).join("") : '<p class="muted">暂无待处理告警</p>';
   $$("#overviewAlarms .ack-btn").forEach((btn) => btn.addEventListener("click", () => ackAlarm(btn.dataset.id)));
 
-  $("overviewNodes").innerHTML = (d.nodes || []).map((n) => `
-    <tr><td>${esc(n.node_sn)}</td><td>${esc(n.location || "")}</td><td>${n.battery ?? "--"}%</td>
-    <td>${n.rssi ?? "--"} dBm</td><td>${esc((n.last_heartbeat || "--").slice(11, 19))}</td>
-    <td>${statusBadge(n.status === 1)}</td></tr>`).join("");
+  if (Array.isArray(d.nodes) && d.nodes.length) {
+    $("overviewNodes").innerHTML = d.nodes.map((n) => `
+      <tr><td>${esc(n.node_sn)}</td><td>${esc(n.location || "")}</td><td>${n.battery ?? "--"}%</td>
+      <td>${n.rssi ?? "--"} dBm</td><td>${esc((n.last_heartbeat || "--").slice(11, 19))}</td>
+      <td>${statusBadge(n.status === 1)}</td></tr>`).join("");
+  }
 
   state.cameras = cams;
   const configuredCams = cams.filter((c) => c.configured);
@@ -876,6 +881,15 @@ async function loadIrrigation() {
   $("gatewayStatus").innerHTML = gateways.map((g) => `
     <div class="gateway-row"><span>${esc(g.gateway_sn)} · ${esc(g.ip || "--")}</span>
     <b>${g.status === 1 ? "在线" : "离线"} · ${esc((g.last_heartbeat || "--").slice(11, 19))}</b></div>`).join("");
+  if ($("irrigationGateway")) {
+    const keep = $("irrigationGateway").value;
+    $("irrigationGateway").innerHTML = gateways.map((g) =>
+      `<option value="${g.gateway_id}">${esc(g.gateway_sn)} · farm ${g.farm_id} · ${g.status === 1 ? "在线" : "离线"}</option>`).join("")
+      || '<option value="1">GW-001</option>';
+    if (keep && Array.from($("irrigationGateway").options).some((o) => o.value === keep)) {
+      $("irrigationGateway").value = keep;
+    }
+  }
   $("irrigationTable").innerHTML = tasks.length ? tasks.map((t) => `
     <tr><td>${t.task_id}</td><td>${t.action === "start" ? "启动" : "停止"}</td>
     <td>${t.duration_sec ?? "--"} 秒</td><td>${esc(t.operator_name || "")}</td>
@@ -895,14 +909,17 @@ async function loadIrrigation() {
 async function loadAlarms() {
   const filter = $("alarmFilter").value;
   const rows = await api(`/api/alarms?farm_id=${state.farmId}${filter !== "" ? `&status=${filter}` : ""}`);
+  const statusText = (st) => st === 0 ? "待处理" : (st === 1 ? "已确认" : "已关闭");
   $("alarmListFull").innerHTML = rows.length ? rows.map((a) => `
     <div class="alarm-item ${a.status ? "ok" : ""}">
-      <strong>${a.status ? "已处理" : "待处理"} · ${esc(a.alarm_type)} · 等级 ${a.level}</strong>
+      <strong>${statusText(a.status)} · ${esc(a.alarm_type)} · 等级 ${a.level}</strong>
       <div>${esc(a.message || "")}</div>
       <small>${esc(a.created_at || "")} ${a.node_sn ? "· 节点 " + esc(a.node_sn) : ""}</small>
-      ${a.status === 0 ? `<button class="ghost-btn ack-btn" data-id="${a.alarm_id}" type="button">确认告警</button>` : ""}
+      ${hasPerm("alarm:ack") && a.status === 0 ? `<button class="ghost-btn ack-btn" data-id="${a.alarm_id}" type="button">确认告警</button>` : ""}
+      ${hasPerm("alarm:ack") && a.status === 1 ? `<button class="ghost-btn close-btn" data-id="${a.alarm_id}" type="button">关闭告警</button>` : ""}
     </div>`).join("") : '<p class="muted">暂无告警</p>';
   $$("#alarmListFull .ack-btn").forEach((btn) => btn.addEventListener("click", () => ackAlarm(btn.dataset.id)));
+  $$("#alarmListFull .close-btn").forEach((btn) => btn.addEventListener("click", () => closeAlarm(btn.dataset.id)));
 }
 
 async function ackAlarm(id) {
@@ -911,6 +928,14 @@ async function ackAlarm(id) {
     toast("告警已确认");
     if (state.view === "alarms") await loadAlarms();
     else await loadOverview();
+  } catch (e) { toast(e.message, true); }
+}
+
+async function closeAlarm(id) {
+  try {
+    await api(`/api/alarms/${id}/close`, { method: "POST" });
+    toast("告警已关闭");
+    await loadAlarms();
   } catch (e) { toast(e.message, true); }
 }
 
@@ -995,22 +1020,38 @@ async function loadUsers() {
 }
 
 /* ------------------------------ 审计 ------------------------------ */
+function auditQuery() {
+  const params = new URLSearchParams();
+  const start = $("auditStart")?.value || "";
+  const end = $("auditEnd")?.value || "";
+  const action = ($("auditAction")?.value || "").trim();
+  const keyword = ($("auditKeyword")?.value || "").trim();
+  if (start) params.set("start", start);
+  if (end) params.set("end", end);
+  if (action) params.set("action", action);
+  if (keyword) params.set("keyword", keyword);
+  return params.toString();
+}
+
 async function loadAudit() {
   try {
-    const rows = await api("/api/audit-logs");
-    $("auditTable").innerHTML = rows.map((a) => `
+    const qs = auditQuery();
+    const rows = await api(`/api/audit-logs${qs ? "?" + qs : ""}`);
+    $("auditTable").innerHTML = rows.length ? rows.map((a) => `
       <tr><td>${esc(a.created_at)}</td><td>${esc(a.username || "--")}</td><td>${esc(a.action)}</td>
       <td>${esc(a.object_type || "")} ${esc(a.object_id || "")}</td>
-      <td>${a.result ? "成功" : "失败"}</td><td>${esc(a.ip || "")}</td></tr>`).join("");
+      <td>${a.result ? "成功" : "失败"}</td><td>${esc(a.ip || "")}</td>
+      <td>${esc(a.detail || "")}</td></tr>`).join("")
+      : '<tr><td colspan="7" class="muted">没有符合条件的审计记录</td></tr>';
   } catch (e) {
-    $("auditTable").innerHTML = `<tr><td colspan="6" class="muted">${esc(e.message)}</td></tr>`;
+    $("auditTable").innerHTML = `<tr><td colspan="7" class="muted">${esc(e.message)}</td></tr>`;
   }
 }
 
 /* ------------------------------ 设置 ------------------------------ */
 async function loadSettings() {
   const rules = await api(`/api/thresholds?farm_id=${state.farmId}`);
-  $("thresholdTable").innerHTML = rules.map((r) => `
+  $("thresholdTable").innerHTML = rules.length ? rules.map((r) => `
     <tr data-id="${r.rule_id}">
       <td>${esc(r.name)}</td>
       <td><input class="th-min" type="number" step="0.1" value="${r.min_value ?? ""}" style="width:90px"></td>
@@ -1021,8 +1062,9 @@ async function loadSettings() {
       <option value="3" ${r.notify_level === 3 ? "selected" : ""}>严重</option></select></td>
       <td><select class="th-enabled"><option value="1" ${r.enabled ? "selected" : ""}>启用</option>
       <option value="0" ${!r.enabled ? "selected" : ""}>停用</option></select></td>
-      <td><button class="mini-btn th-save" type="button">保存</button></td>
-    </tr>`).join("");
+      <td><button class="mini-btn th-save" type="button">保存</button>
+      <button class="mini-btn danger th-del" type="button">删除</button></td>
+    </tr>`).join("") : '<tr><td colspan="7" class="muted">暂无阈值规则</td></tr>';
   $$(".th-save").forEach((btn) => btn.addEventListener("click", async () => {
     const row = btn.closest("tr");
     try {
@@ -1039,6 +1081,40 @@ async function loadSettings() {
       toast("阈值规则已保存");
     } catch (e) { toast(e.message, true); }
   }));
+  $$(".th-del").forEach((btn) => btn.addEventListener("click", async () => {
+    const row = btn.closest("tr");
+    if (!confirm("确认删除该阈值规则？")) return;
+    try {
+      await api(`/api/thresholds/${row.dataset.id}`, { method: "DELETE" });
+      toast("阈值规则已删除");
+      await loadSettings();
+    } catch (e) { toast(e.message, true); }
+  }));
+  if (hasPerm("user:manage")) {
+    try {
+      const configs = await api("/api/system-config");
+      $("configTable").innerHTML = configs.map((c) => `
+        <tr data-key="${esc(c.config_key)}">
+          <td>${esc(c.config_key)}</td>
+          <td><input class="cfg-val" value="${esc(c.config_value ?? "")}" style="width:140px"></td>
+          <td>${esc(c.description || "")}</td>
+          <td>${esc(c.updated_at || "--")} <button class="mini-btn cfg-save" type="button">保存</button></td>
+        </tr>`).join("");
+      $$(".cfg-save").forEach((btn) => btn.addEventListener("click", async () => {
+        const row = btn.closest("tr");
+        try {
+          await api(`/api/system-config/${encodeURIComponent(row.dataset.key)}`, {
+            method: "PUT", headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ value: row.querySelector(".cfg-val").value }),
+          });
+          toast("系统参数已保存");
+          await loadSettings();
+        } catch (e) { toast(e.message, true); }
+      }));
+    } catch (e) { $("configTable").innerHTML = `<tr><td colspan="4" class="muted">${esc(e.message)}</td></tr>`; }
+  } else {
+    $("configTable").innerHTML = '<tr><td colspan="4" class="muted">仅管理员可查看系统参数</td></tr>';
+  }
 }
 
 /* ------------------------------ 视图切换 ------------------------------ */
@@ -1085,7 +1161,62 @@ function bindEvents() {
     window.location = `/api/export/alarms.csv?farm_id=${state.farmId}`;
   });
   $("exportAuditBtn").addEventListener("click", () => {
-    window.location = "/api/export/audit.csv";
+    const qs = auditQuery();
+    window.location = `/api/export/audit.csv${qs ? "?" + qs : ""}`;
+  });
+  $("auditSearchBtn")?.addEventListener("click", loadAudit);
+  $("auditResetBtn")?.addEventListener("click", () => {
+    ["auditStart", "auditEnd", "auditAction", "auditKeyword"].forEach((id) => {
+      if ($(id)) $(id).value = "";
+    });
+    loadAudit();
+  });
+  $("simulateBtn")?.addEventListener("click", async () => {
+    try {
+      const r = await api("/api/simulate", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ farm_id: state.farmId || 1 }),
+      });
+      toast(`模拟采集完成：新增 ${r.inserted} 条`);
+      await switchView(state.view);
+    } catch (e) { toast(e.message, true); }
+  });
+  $("thresholdForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const msg = $("thresholdMsg");
+    try {
+      await api("/api/thresholds", {
+        method: "POST", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          farm_id: state.farmId || 1,
+          metric: $("thresholdMetric").value,
+          min_value: $("thresholdMin").value || null,
+          max_value: $("thresholdMax").value || null,
+          consecutive: Number($("thresholdConsecutive").value),
+          notify_level: Number($("thresholdLevel").value),
+        }),
+      });
+      msg.textContent = "阈值规则已新增";
+      $("thresholdMin").value = ""; $("thresholdMax").value = "";
+      await loadSettings();
+    } catch (err) { msg.textContent = err.message; }
+  });
+  $("backupBtn")?.addEventListener("click", async () => {
+    try {
+      const res = await fetch("/api/system/backup", { credentials: "same-origin" });
+      if (!res.ok) {
+        const body = await res.json().catch(() => ({}));
+        throw new Error(body.message || "备份失败");
+      }
+      const blob = await res.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `microfarm_backup_${Date.now()}.db`;
+      a.click();
+      URL.revokeObjectURL(url);
+      $("backupMsg").textContent = "备份已下载";
+    } catch (e) { $("backupMsg").textContent = e.message; }
   });
   $("alarmFilter").addEventListener("change", loadAlarms);
   $("snapshotBtn").addEventListener("click", () => snapshotCamera(state.previewCamera?.camera_id));
@@ -1181,13 +1312,18 @@ function bindEvents() {
     e.preventDefault();
     const msg = $("irrigationMsg");
     msg.textContent = "";
+    const action = $("irrigationAction").value;
+    const duration = Number($("irrigationDuration").value);
+    const gatewayId = Number($("irrigationGateway")?.value || 1);
+    if (!confirm(action === "start" ? `确认启动灌溉 ${duration} 秒？（二次确认）` : "确认停止灌溉？")) return;
     try {
       const r = await api("/api/control/irrigation", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          gateway_id: 1,
-          action: $("irrigationAction").value,
-          duration: Number($("irrigationDuration").value),
+          gateway_id: gatewayId,
+          action,
+          duration,
+          confirmed: true,
           nonce: `web-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`,
         }),
       });

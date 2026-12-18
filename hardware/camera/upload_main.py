@@ -27,6 +27,8 @@ import time
 import network
 from machine import Pin
 
+import pins
+
 try:
     import urequests as requests
 except ImportError:
@@ -66,14 +68,14 @@ STATUS_MSG = {
 lcd = None
 cam = None
 wlan = network.WLAN(network.STA_IF)
-led = Pin(3, Pin.OUT)
+led = Pin(pins.WIFI_LED_PIN, Pin.OUT)
 
 
 def init_lcd_and_camera():
     global lcd, cam
     # LCD 不是上传必需项；失败不影响主流程。
     try:
-        Pin(14, Pin.OUT, value=1)
+        Pin(pins.LCD_BL_PIN, Pin.OUT, value=1)
         from lcd import ST7789
         lcd = ST7789(portrait=1)
         lcd.fill((255, 255, 255))

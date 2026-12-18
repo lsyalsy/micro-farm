@@ -12,6 +12,7 @@ const SENSOR_ORDER = [
   ["soil_p", "i-leaf", "t-leaf"],
   ["soil_k", "i-leaf", "t-leaf"],
   ["rainfall", "i-rain", "t-rain"],
+  ["water_level", "i-water", "t-water"],
 ];
 
 const $ = (id) => document.getElementById(id);

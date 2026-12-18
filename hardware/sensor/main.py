@@ -25,6 +25,9 @@ import time
 import machine
 import network
 
+import pins
+import farm_core
+
 try:
     import urequests as requests
 except ImportError:
@@ -57,22 +60,22 @@ SERVER_URL = "http://YOUR_SERVER_IP"   # 云服务器公网地址（热点直连
 NODE_SN = "N-REAL"                  # SMU微农园真实节点（与工具里的模拟组 N-01 区分）
 FARM_ID = 2
 
-# 真实节点在 SMU微农园 下使用的传感器编号（在服务器初始化时已登记）
-SENSOR_CODE = {
-    "soil_temperature": "S-31",     # DHT22 温度替代演示值（非真实土壤测量）
-    "soil_moisture": "S-32",        # DHT22 湿度替代演示值（非真实土壤测量）
-    "air_temperature": "S-33",      # DHT22 温度
-    "air_humidity": "S-34",         # DHT22 湿度
-    "light": "S-35",                # 光敏 ADC
-}
+# 真实节点在 SMU微农园 下使用的传感器编号（与 Wokwi/模拟器共用 farm_core.SENSOR_CODE）
+SENSOR_CODE = farm_core.SENSOR_CODE
 
-# ---- 普中 ESP32-S3 AI 机器视觉大板引脚（按实际接线） ----
-DHT_MODEL = "DHT22"       # DHT11 / DHT22
-DHT_PIN = 4               # DHT22 DATA
-LIGHT_ADC_PIN = 5         # 光敏 AO（ADC1_CH4，WiFi 下可用）
-RELAY_PIN = 45            # 继电器 REL（课程大板 J5 REL 接 GPIO45）
-RELAY_ACTIVE_LOW = True   # 低电平吸合；若动作相反改为 False
-RGB_PIN = 16              # 大板 RGB 彩灯模块 WS（若实际接到别的脚再改）
+# ---- 引脚统一来自 hardware/pins.py（各节点不再硬编码 GPIO） ----
+DHT_MODEL = pins.DHT_MODEL        # DHT11 / DHT22
+DHT_PIN = pins.DHT_PIN            # DHT DATA
+LIGHT_ADC_PIN = pins.LIGHT_ADC_PIN  # 光敏 AO（ADC1_CH4）
+SOIL_MOISTURE_ADC_PIN = pins.SOIL_MOISTURE_ADC_PIN  # 土壤湿度 AO（预留，ADC1_CH5）
+DS18B20_PIN = pins.DS18B20_PIN    # DS18B20 DQ（预留，单总线）
+RELAY_PIN = pins.RELAY_PIN        # 继电器 REL（板载固定 GPIO45）
+RELAY_ACTIVE_LOW = pins.RELAY_ACTIVE_LOW
+RGB_PIN = pins.RGB_PIN            # 大板 RGB 彩灯模块 WS
+
+# 可选真实探头：未接时 S-31/S-32 继续由 DHT 替代展示，保持既有演示行为
+ENABLE_SOIL_MOISTURE = False      # 接土壤湿度模拟探头后改 True（GPIO6）
+ENABLE_DS18B20 = False            # 接 DS18B20 后改 True（GPIO7，需 4.7k 上拉）
 
 # ---- 摄像头：OV2640 定时抓拍直传 ----
 ENABLE_CAMERA = True
@@ -109,6 +112,23 @@ else:
 
 light_adc = machine.ADC(machine.Pin(LIGHT_ADC_PIN))
 light_adc.atten(machine.ADC.ATTN_11DB)
+
+soil_adc = None
+if ENABLE_SOIL_MOISTURE:
+    soil_adc = machine.ADC(machine.Pin(SOIL_MOISTURE_ADC_PIN))
+    soil_adc.atten(machine.ADC.ATTN_11DB)
+
+ds18b20 = None
+if ENABLE_DS18B20:
+    try:
+        import onewire
+        import ds18x20
+        _ow = onewire.OneWire(machine.Pin(DS18B20_PIN))
+        ds18b20 = ds18x20.DS18X20(_ow)
+        print("[DS18B20] 扫描到设备:", len(ds18b20.scan()))
+    except Exception as exc:
+        print("[DS18B20] 初始化失败，回退 DHT 替代:", repr(exc))
+        ds18b20 = None
 
 relay = machine.Pin(RELAY_PIN, machine.Pin.OUT)
 if RELAY_ACTIVE_LOW:
@@ -150,23 +170,18 @@ def rgb_off():
 
 
 def relay_on():
-    relay.value(0 if RELAY_ACTIVE_LOW else 1)
+    relay.value(farm_core.relay_level(True, RELAY_ACTIVE_LOW))
 
 
 def relay_off():
-    relay.value(1 if RELAY_ACTIVE_LOW else 0)
+    relay.value(farm_core.relay_level(False, RELAY_ACTIVE_LOW))
 
 
 def iso_time():
-    t = time.localtime()
-    return "{:04d}-{:02d}-{:02d} {:02d}:{:02d}:{:02d}".format(
-        t[0], t[1], t[2], t[3], t[4], t[5])
+    return farm_core.iso_time_from_localtime(time.localtime())
 
 
-WIFI_STATUS = {
-    1000: "IDLE", 1001: "CONNECTING", 1002: "WRONG_PASSWORD",
-    1003: "NO_AP_FOUND", 1004: "CONNECT_FAIL",
-}
+WIFI_STATUS = farm_core.WIFI_STATUS
 
 
 def connect_wifi():
@@ -271,7 +286,7 @@ def wifi_rssi():
 
 
 def send_heartbeat():
-    payload = {"node_sn": NODE_SN, "battery": 100, "rssi": wifi_rssi() or -60}
+    payload = farm_core.build_heartbeat_payload(NODE_SN, 100, wifi_rssi() or -60)
     if post_json("/api/devices/heartbeat", payload) is None:
         return False
     return True
@@ -288,17 +303,45 @@ def read_dht(items, ts):
             if temp is not None and humi is not None:
                 t = round(temp, 1)
                 h = round(humi, 1)
-                # 土壤温湿度使用 DHT22 数据替代展示（非真实土壤测量）
-                items.append({"sensor_code": SENSOR_CODE["soil_temperature"], "value": t, "quality": 0})
-                items.append({"sensor_code": SENSOR_CODE["soil_moisture"], "value": h, "quality": 0})
-                items.append({"sensor_code": SENSOR_CODE["air_temperature"], "value": t, "quality": 0})
-                items.append({"sensor_code": SENSOR_CODE["air_humidity"], "value": h, "quality": 0})
+                # 未接真实探头时，土壤温湿度继续用 DHT 数据替代展示
+                if ds18b20 is None:
+                    items.append(farm_core.measurement(SENSOR_CODE["soil_temperature"], t))
+                if soil_adc is None:
+                    items.append(farm_core.measurement(SENSOR_CODE["soil_moisture"], h))
+                items.append(farm_core.measurement(SENSOR_CODE["air_temperature"], t))
+                items.append(farm_core.measurement(SENSOR_CODE["air_humidity"], h))
                 return
         except Exception as exc:
             print("[DHT] 读取失败", attempt + 1, exc)
             if attempt == 0:
                 time.sleep(2)
     print("[DHT] 连续 2 次失败，跳过本次")
+
+
+def read_soil_moisture(items, ts):
+    if soil_adc is None:
+        return
+    try:
+        raw = soil_adc.read()
+        pct = raw * 100.0 / 4095.0
+        items.append(farm_core.measurement(SENSOR_CODE["soil_moisture"], round(pct, 1)))
+    except Exception as exc:
+        print("[土壤湿度] 读取失败", exc)
+
+
+def read_ds18b20(items, ts):
+    if ds18b20 is None:
+        return
+    try:
+        devices = ds18b20.devices or ds18b20.scan()
+        if not devices or not ds18b20.convert_temp():
+            return
+        time.sleep_ms(750)
+        temp = ds18b20.read_temp(devices[0])
+        if temp is not None:
+            items.append(farm_core.measurement(SENSOR_CODE["soil_temperature"], round(temp, 1)))
+    except Exception as exc:
+        print("[DS18B20] 读取失败", exc)
 
 
 def read_light(items, ts):
@@ -320,11 +363,13 @@ def collect_once():
     ts = iso_time()
     items = []
     read_dht(items, ts)
+    read_soil_moisture(items, ts)
+    read_ds18b20(items, ts)
     read_light(items, ts)
     if not items:
         return
     seq += 1
-    buffer.append({"node_sn": NODE_SN, "farm_id": FARM_ID, "seq": seq, "measurements": items})
+    buffer.append(farm_core.build_telemetry_payload(NODE_SN, FARM_ID, seq, items))
     if len(buffer) > BUFFER_LIMIT:
         buffer.pop(0)
 
@@ -343,7 +388,7 @@ def flush_buffer():
 
 def ack_command(task_id, status, result=""):
     post_json("/api/devices/{}/commands/{}/ack".format(NODE_SN, task_id),
-              {"status": status, "result": result})
+              farm_core.build_ack_payload(status, result))
 
 
 def poll_commands():
@@ -353,10 +398,13 @@ def poll_commands():
     data = get_json("/api/devices/{}/commands".format(NODE_SN))
     if not data or not data.get("commands"):
         return
-    for cmd in data["commands"]:
-        action = cmd.get("action")
+    for raw_cmd in data["commands"]:
+        cmd = farm_core.normalize_command(raw_cmd)
+        if cmd is None:
+            continue
+        action = cmd["action"]
         if action == "start":
-            duration = int(cmd.get("duration_sec") or 300)
+            duration = cmd["duration_sec"]
             relay_on()
             active_task = {"task_id": cmd["task_id"], "until": time.time() + duration}
             ack_command(cmd["task_id"], "running", "relay on")
@@ -537,8 +585,8 @@ def main():
     print("=" * 52)
     print("微农云智单板节点 {} 启动".format(NODE_SN))
     print("服务器:", SERVER_URL)
-    print("GPIO: DHT22={} 光敏ADC={} 继电器={} RGB={}".format(
-        DHT_PIN, LIGHT_ADC_PIN, RELAY_PIN, RGB_PIN))
+    print("GPIO: DHT={} 光敏ADC={} 土壤ADC={} DS18B20={} 继电器={} RGB={}".format(
+        DHT_PIN, LIGHT_ADC_PIN, SOIL_MOISTURE_ADC_PIN, DS18B20_PIN, RELAY_PIN, RGB_PIN))
     print("=" * 52)
     relay_off()
     cam = init_camera()
