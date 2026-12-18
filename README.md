@@ -71,7 +71,7 @@ micro-farm/
 │   ├── tools/                # 分组初始化、frp 服务端模板（模拟器统一在 simulator/）
 │   └── deploy/               # systemd 与 nginx 部署配置模板
 ├── hardware/                 # ESP32-S3 MicroPython 固件
-│   ├── sensor/main.py        # 普中大板单板综合节点：DHT22（GPIO4，含土壤替代展示）、光敏（GPIO5）、继电器（GPIO45）、RGB（GPIO16）、OV2640 定时直传
+│   ├── sensor/main.py        # 普中大板单板综合节点：DHT22（GPIO4，含土壤替代展示）、光敏（GPIO5）、继电器（GPIO8，10k 上拉到 3V3）、RGB（GPIO16）、OV2640 定时直传
 │   ├── camera/main.py        # 独立摄像头回退（OV2640 + ST7789 网页图传）
 │   └── README.md             # 接线、烧录、协议与排错说明
 ├── simulator/                # 电脑端本地模拟软件（独立文件夹，可直接运行或打包分发）
@@ -168,7 +168,7 @@ cd app
 
 ## 硬件与本地模拟
 
-- **ESP32 大板单板综合节点**：`hardware/sensor/main.py`，普中 ESP32-S3 AI 机器视觉大板，节点 `N-REAL`（`SMU微农园`，Farm 2），上报 `S-31~S-35`；DHT22 接 GPIO4（S-31/S-32 为替代演示，S-33/S-34 为空气温湿度），光敏 AO 接 GPIO5，继电器 REL 接 GPIO45，RGB WS 接 GPIO16，OV2640 每 5 秒抓拍 JPEG 直传；烧录前在顶部填入本机 WiFi、`SERVER_URL`、`CAMERA_ID`、`CAMERA_TOKEN`（仓库只保留占位符）
+- **ESP32 大板单板综合节点**：`hardware/sensor/main.py`，普中 ESP32-S3 AI 机器视觉大板，节点 `N-REAL`（`SMU微农园`，Farm 2），上报 `S-31~S-35`；DHT22 接 GPIO4（S-31/S-32 为替代演示，S-33/S-34 为空气温湿度），光敏 AO 接 GPIO5，继电器 REL/IN 接 GPIO8 并经 10kΩ 上拉到 3V3，RGB WS 接 GPIO16，OV2640 每 5 秒抓拍 JPEG 直传；烧录前在顶部填入本机 WiFi、`SERVER_URL`、`CAMERA_ID`、`CAMERA_TOKEN`（仓库只保留占位符）
 - **独立摄像头回退**：`hardware/camera/main.py`（OV2640 + ST7789），提供 `http://<IP>:81/stream` 与 `http://<IP>/capture`；单板综合固件运行时不要再同时运行该脚本
 - **接线、烧录与接口协议**：见 `hardware/README.md`
 - **电脑端模拟器（`simulator/` 文件夹，详见 [simulator/README.md](simulator/README.md)）**：

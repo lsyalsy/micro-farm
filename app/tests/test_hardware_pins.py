@@ -42,7 +42,15 @@ def test_pinmap_has_no_conflicts_and_avoids_forbidden_pins():
     assert pins.SOIL_MOISTURE_ADC_PIN == 6
     assert pins.DS18B20_PIN == 7
     assert pins.RGB_PIN == 16
-    assert pins.RELAY_PIN == 45
+    assert pins.RELAY_PIN == 8
+    assert pins.RELAY_PIN not in pins.STRAPPING_PINS
+    assert pins.RELAY_PIN not in pins.FORBIDDEN_PINS
+    assert pins.RELAY_ACTIVE_LOW is True
+    assert pins.RELAY_INPUT_PULLUP_OHM == 10000
+    assert pins.RELAY_RESET_LEVEL == 1  # 高阻 + 外部 10k 上拉 => 高电平释放
+    core = load_module(HW / "farm_core.py", "microfarm_core_reset_test")
+    assert core.relay_level(False, pins.RELAY_ACTIVE_LOW) == pins.RELAY_RESET_LEVEL
+    assert core.relay_is_on(pins.RELAY_RESET_LEVEL, pins.RELAY_ACTIVE_LOW) is False
     assert pins.LCD_SCL_PIN == 21 and pins.LCD_SDI_PIN == 47
     assert pins.LCD_CS_PIN == 42 and pins.LCD_RS_PIN == 41
     assert pins.LCD_BL_PIN == 14 and pins.LCD_TP_CS_PIN == 46
@@ -70,10 +78,25 @@ def test_validate_pinmap_detects_injected_conflicts_and_forbidden_pins():
             dict(dup, id="injected_adc2", pin=14, peripheral="ADC2_CH3")))
         # 顶层 *_PIN 常量改了但未登记到 PIN_ASSIGNMENTS 也必须报错
         pins.PIN_ASSIGNMENTS[:] = baseline
-        pins.UNREGISTERED_TEST_PIN = 8
+        pins.UNREGISTERED_TEST_PIN = 9
         assert any("UNREGISTERED_TEST_PIN" in e for e in pins.validate_pinmap())
+        # 继电器不得使用 strapping 脚；上电默认电平必须为释放电平；必须配置外部上拉
+        pins.PIN_ASSIGNMENTS[:] = baseline
+        orig_relay_pin, orig_reset = pins.RELAY_PIN, pins.RELAY_RESET_LEVEL
+        orig_pullup = pins.RELAY_INPUT_PULLUP_OHM
+        pins.RELAY_PIN = 45
+        assert any("继电器控制脚" in e and "strapping" in e for e in pins.validate_pinmap())
+        pins.RELAY_PIN = orig_relay_pin
+        pins.RELAY_RESET_LEVEL = 0
+        assert any("释放电平" in e for e in pins.validate_pinmap())
+        pins.RELAY_RESET_LEVEL = orig_reset
+        pins.RELAY_INPUT_PULLUP_OHM = 0
+        assert any("上拉" in e for e in pins.validate_pinmap())
     finally:
         pins.PIN_ASSIGNMENTS[:] = baseline
+        pins.RELAY_PIN = orig_relay_pin if "orig_relay_pin" in locals() else 8
+        pins.RELAY_RESET_LEVEL = orig_reset if "orig_reset" in locals() else 1
+        pins.RELAY_INPUT_PULLUP_OHM = orig_pullup if "orig_pullup" in locals() else 10000
         if hasattr(pins, "UNREGISTERED_TEST_PIN"):
             del pins.UNREGISTERED_TEST_PIN
 
@@ -89,8 +112,8 @@ def test_firmware_uses_shared_pin_and_protocol_modules():
     # 业务代码不得再硬编码关键 GPIO 数字
     code_lines = [line.split("#", 1)[0] for line in sensor_src.splitlines()]
     active = "\n".join(code_lines)
-    for pattern in ("DHT_PIN = 4", "LIGHT_ADC_PIN = 5", "RELAY_PIN = 45",
-                    "RGB_PIN = 16", "Pin(4", "Pin(5", "Pin(45", "Pin(16"):
+    for pattern in ("DHT_PIN = 4", "LIGHT_ADC_PIN = 5", "RELAY_PIN = 8",
+                    "RGB_PIN = 16", "Pin(4", "Pin(5", "Pin(8", "Pin(16"):
         assert pattern not in active, pattern
     camera_active = "\n".join(line.split("#", 1)[0] for line in camera_src.splitlines())
     assert "Pin(14" not in camera_active and "Pin(3," not in camera_active
@@ -152,6 +175,8 @@ def test_wokwi_diagram_json_valid_and_matches_pinmap():
     assert parts["esp"]["attrs"].get("psramType") == "octal"
     assert parts["relay1"]["attrs"].get("transistor") == "pnp"
     assert pins.RELAY_ACTIVE_LOW is True
+    assert parts["r2"]["type"] == "wokwi-resistor"
+    assert int(parts["r2"]["attrs"]["resistance"]) == pins.RELAY_INPUT_PULLUP_OHM == 10000
 
     # 来自 wokwi-boards/boards/esp32-s3-devkitc-1/board.json 的实际引脚名
     valid_esp_pins = {
@@ -199,7 +224,7 @@ def test_wokwi_diagram_json_valid_and_matches_pinmap():
 
     expected = {
         "4": "dht1:SDA", "5": "ldr1:AO", "6": "soil1:SIG", "7": "ds1:DQ",
-        "16": "rgb1:DIN", "45": "relay1:IN",
+        "16": "rgb1:DIN", "8": "relay1:IN",
         "21": "lcd1:SCK", "47": "lcd1:MOSI", "48": "lcd1:MISO",
         "42": "lcd1:CS", "41": "lcd1:D/C", "14": "lcd1:LED",
     }
@@ -209,14 +234,19 @@ def test_wokwi_diagram_json_valid_and_matches_pinmap():
     assert "esp:RST" in [conn[1] if conn[0] == "lcd1:RST" else conn[0]
                          for conn in diagram["connections"] if "lcd1:RST" in conn[:2]]
     assert not any("esp:EN" in conn[:2] for conn in diagram["connections"])
-    # 继电器与实物一致由 5V 供电
+    # 继电器与实物一致由 5V 供电，IN 经 10kΩ 上拉到 3V3，且不再占用 GPIO45
     assert any(set(conn[:2]) == {"relay1:VCC", "esp:5V"} for conn in diagram["connections"])
-    # 所有被连接的 ESP GPIO 不得是禁止脚，且每个 GPIO 只能接一个逻辑外设（上拉电阻除外）
+    assert any(set(conn[:2]) == {"relay1:IN", "r2:1"} for conn in diagram["connections"])
+    assert any(set(conn[:2]) == {"r2:2", "esp:3V3.1"} for conn in diagram["connections"])
+    assert not any("esp:45" in conn[:2] for conn in diagram["connections"])
+    assert "45" not in signal_map
+    # 所有被连接的 ESP GPIO 不得是禁止脚/strapping 脚，且每个 GPIO 只能接一个逻辑外设
     for pin_str, endpoints in signal_map.items():
         if not pin_str.isdigit():
             continue
         assert int(pin_str) not in pins.FORBIDDEN_PINS, f"Wokwi 占用了禁止脚 GPIO{pin_str}"
-        devices = [x for x in endpoints if not x.startswith("r1:")]
+        assert int(pin_str) not in pins.STRAPPING_PINS, f"Wokwi 占用了 strapping 脚 GPIO{pin_str}"
+        devices = [x for x in endpoints if not x.startswith(("r1:", "r2:"))]
         assert len(devices) == 1, f"GPIO{pin_str} 连接冲突: {devices}"
 
 
