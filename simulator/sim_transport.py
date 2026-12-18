@@ -32,12 +32,24 @@ class TransportAdapter:
         return None
 
 
+MAX_HTTP_RESPONSE_BYTES = 5 * 1024 * 1024
+
+
 class HttpTransport(TransportAdapter):
     name = "http"
 
     def __init__(self, base_url: str, timeout: float = 8.0):
         self.base_url = base_url.rstrip("/")
-        self.timeout = float(timeout)
+        self.timeout = max(0.1, float(timeout))
+
+    @staticmethod
+    def _parse_response(raw: bytes):
+        text = raw.decode("utf-8", "replace")
+        try:
+            parsed = json.loads(text) if text else {}
+        except ValueError:
+            parsed = {}
+        return parsed if isinstance(parsed, dict) else {}
 
     def send(self, path: str, payload: dict) -> TransportResult:
         data = json.dumps(payload, ensure_ascii=False).encode("utf-8")
@@ -46,31 +58,43 @@ class HttpTransport(TransportAdapter):
             headers={"Content-Type": "application/json", "User-Agent": "MicroFarmSim/2.0"})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read().decode("utf-8", "replace")
-                parsed = json.loads(raw) if raw else {}
+                raw = resp.read(MAX_HTTP_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_HTTP_RESPONSE_BYTES:
+                    return TransportResult(False, resp.status, {}, "平台响应过大")
+                parsed = self._parse_response(raw)
                 if parsed.get("code", 0) != 0:
                     return TransportResult(False, resp.status, parsed, parsed.get("message", "业务错误"))
                 return TransportResult(True, resp.status, parsed)
         except urllib.error.HTTPError as exc:
             try:
-                parsed = json.loads(exc.read().decode("utf-8", "replace"))
+                parsed = self._parse_response(exc.read(MAX_HTTP_RESPONSE_BYTES))
             except Exception:
                 parsed = {}
-            return TransportResult(False, exc.code, parsed, f"HTTP {exc.code}: {parsed.get('message', '')}".strip())
+            return TransportResult(False, exc.code, parsed,
+                                   f"HTTP {exc.code}: {parsed.get('message', '')}".strip())
         except Exception as exc:
-            return TransportResult(False, 0, {}, str(exc))
+            return TransportResult(False, 0, {}, f"连接平台失败（{exc.__class__.__name__}）")
 
     def get(self, path: str) -> TransportResult:
         req = urllib.request.Request(self.base_url + path, headers={"User-Agent": "MicroFarmSim/2.0"})
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as resp:
-                raw = resp.read().decode("utf-8", "replace")
-                parsed = json.loads(raw) if raw else {}
+                raw = resp.read(MAX_HTTP_RESPONSE_BYTES + 1)
+                if len(raw) > MAX_HTTP_RESPONSE_BYTES:
+                    return TransportResult(False, resp.status, {}, "平台响应过大")
+                parsed = self._parse_response(raw)
                 if parsed.get("code", 0) != 0:
                     return TransportResult(False, resp.status, parsed, parsed.get("message", "业务错误"))
                 return TransportResult(True, resp.status, parsed)
+        except urllib.error.HTTPError as exc:
+            try:
+                parsed = self._parse_response(exc.read(MAX_HTTP_RESPONSE_BYTES))
+            except Exception:
+                parsed = {}
+            return TransportResult(False, exc.code, parsed,
+                                   f"HTTP {exc.code}: {parsed.get('message', '')}".strip())
         except Exception as exc:
-            return TransportResult(False, 0, {}, str(exc))
+            return TransportResult(False, 0, {}, f"连接平台失败（{exc.__class__.__name__}）")
 
 
 def _mqtt_remaining_length(length: int) -> bytes:
@@ -110,7 +134,7 @@ class MqttTransport(TransportAdapter):
         self.client_id = client_id
 
     def _topic(self, path: str) -> str:
-        clean = path.strip("/").replace("/", ".")
+        clean = str(path or "").strip("/").replace("/", ".")
         return f"{self.topic_prefix}/{clean}" if self.topic_prefix else clean
 
     def send(self, path: str, payload: dict) -> TransportResult:
@@ -123,9 +147,16 @@ class MqttTransport(TransportAdapter):
                 connect_var = _mqtt_string("MQTT") + bytes([4, 0x02]) + struct.pack("!H", 60)
                 connect_body = connect_var + client
                 sock.sendall(bytes([0x10]) + _mqtt_remaining_length(len(connect_body)) + connect_body)
-                connack = sock.recv(4)
+                connack = b""
+                while len(connack) < 4:
+                    piece = sock.recv(4 - len(connack))
+                    if not piece:
+                        break
+                    connack += piece
                 if len(connack) < 4 or connack[0] != 0x20 or connack[3] != 0:
                     return TransportResult(False, 0, {}, "MQTT CONNACK 失败")
+                if len(topic.encode("utf-8")) > 65535:
+                    return TransportResult(False, 0, {}, "MQTT topic 过长")
                 pub_body = _mqtt_string(topic) + body
                 sock.sendall(bytes([0x30]) + _mqtt_remaining_length(len(pub_body)) + pub_body)
                 sock.sendall(bytes([0xE0, 0x00]))

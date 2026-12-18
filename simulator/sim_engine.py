@@ -108,7 +108,9 @@ class SimState:
         self.interval = float(cfg["sampling"]["telemetry_interval"])
         self.heartbeat_interval = float(cfg["sampling"]["heartbeat_interval"])
         self.command_interval = float(cfg["sampling"]["command_interval"])
-        self.max_cache = int(cfg["gateway"].get("cache", {}).get("max_messages", 500))
+        self.max_cache = max(1, min(100000, int(cfg["gateway"].get("cache", {}).get("max_messages", 500))))
+        self.max_queue = max(1, min(200000, int(
+            cfg["gateway"].get("queue", {}).get("max_messages", 5000))))
 
         self.physics = PhysicsModel(cfg, self.rng)
         self.faults = FaultManager(self.rng)
@@ -151,7 +153,7 @@ class SimState:
             "sent": 0, "failed": 0, "dropped": 0, "duplicated": 0,
             "cached": 0, "flushed": 0, "reconnects": 0,
             "telemetry_sent": 0, "heartbeats_sent": 0, "acks_sent": 0,
-            "local_rule_fired": 0, "cache_dropped": 0,
+            "local_rule_fired": 0, "cache_dropped": 0, "queue_dropped": 0,
             "link_events_received": 0, "link_duplicates": 0,
         }
         self._link_down = False
@@ -351,13 +353,22 @@ class SimState:
 
     # ------------------------------------------------------------ 控制与调参
     def set_params(self, params: dict) -> dict:
+        if not isinstance(params, dict):
+            raise ValueError("参数必须是 JSON 对象")
         applied = {}
         with self.lock:
             if "speed" in params and params["speed"] is not None:
-                self.clock.set_speed(float(params["speed"]))
+                speed = float(params["speed"])
+                if not math.isfinite(speed) or speed < 0 or speed > 1000:
+                    raise ValueError("speed 需在 0~1000 之间")
+                self.clock.set_speed(speed)
                 applied["speed"] = self.clock.speed()
             if "seed" in params and params["seed"] is not None:
-                self.seed = int(params["seed"])
+                try:
+                    seed = int(params["seed"])
+                except (TypeError, ValueError) as exc:
+                    raise ValueError("seed 必须是整数") from exc
+                self.seed = seed
                 self.rng.seed(self.seed)
                 self.config["clock"]["seed"] = self.seed
                 applied["seed"] = self.seed
@@ -367,8 +378,8 @@ class SimState:
                               ("command_interval", "command_interval")):
                 if key in params and params[key] is not None:
                     val = float(params[key])
-                    if val <= 0:
-                        continue
+                    if not math.isfinite(val) or val <= 0 or val > 86400:
+                        raise ValueError(f"{key} 需为 0~86400 之间的有限数字")
                     setattr(self, attr, val)
                     cfg_key = "telemetry_interval" if key == "interval" else key
                     self.config["sampling"][cfg_key] = val
@@ -376,7 +387,15 @@ class SimState:
             if "sensor_params" in params and isinstance(params["sensor_params"], dict):
                 done = []
                 for code, values in params["sensor_params"].items():
-                    if self.physics.update_params(code, values):
+                    if not isinstance(values, dict):
+                        continue
+                    clean = {}
+                    for k, v in values.items():
+                        try:
+                            clean[k] = float(v)
+                        except (TypeError, ValueError):
+                            continue
+                    if self.physics.update_params(code, clean):
                         done.append(code)
                 applied["sensor_params"] = done
             if "link_params" in params and isinstance(params["link_params"], dict) and self.links:
@@ -392,7 +411,10 @@ class SimState:
                     updated.append(sn)
                 applied["link_params"] = updated
             if "actuator_mode" in params:
-                self.actuator_mode = "auto" if params["actuator_mode"] == "auto" else str(params["actuator_mode"])
+                mode = str(params["actuator_mode"])
+                if mode not in ("auto", "on", "off"):
+                    raise ValueError("actuator_mode 仅支持 auto/on/off")
+                self.actuator_mode = mode
                 applied["actuator_mode"] = self.actuator_mode
         self.log_event(f"调参：{json.dumps(applied, ensure_ascii=False)}")
         return applied
@@ -634,6 +656,9 @@ class SimState:
     def _enqueue(self, kind: str, node_sn: str, path: str, payload: dict,
                  now: float, *, delay: bool = True) -> dict:
         with self.lock:
+            if len(self.outbox) >= self.max_queue:
+                self.outbox.pop(0)
+                self.stats["queue_dropped"] += 1
             self._msg_seq += 1
             delay_sec = self.faults.report_delay(node_sn) if delay else 0.0
             msg = {
@@ -789,7 +814,10 @@ class SimState:
             return False
 
         msg["attempts"] = msg.get("attempts", 0) + 1
-        result: TransportResult = self.transport.send(msg["path"], msg["payload"])
+        try:
+            result: TransportResult = self.transport.send(msg["path"], msg["payload"])
+        except Exception as exc:
+            result = TransportResult(False, 0, {}, f"发送异常：{exc.__class__.__name__}")
         if result.ok:
             if self._link_down:
                 self._link_down = False
@@ -798,7 +826,10 @@ class SimState:
             self._mark_sent(msg, now)
             self._record_message(msg, "sent", now)
             if self.faults.should_duplicate(msg["node_sn"]):
-                dup = self.transport.send(msg["path"], msg["payload"])
+                try:
+                    dup = self.transport.send(msg["path"], msg["payload"])
+                except Exception:
+                    dup = TransportResult(False, 0, {}, "重复发送异常")
                 if dup.ok:
                     self.stats["sent"] += 1
                     self.stats["duplicated"] += 1
@@ -864,15 +895,32 @@ class SimState:
         if now < self.next_command_at:
             return
         self.next_command_at = now + self.command_interval
-        result = self.transport.get(f"/api/devices/{self.command_node}/commands")
-        if not result.ok:
+        try:
+            result = self.transport.get(f"/api/devices/{self.command_node}/commands")
+        except Exception:
             return
-        commands = (result.body.get("data") or {}).get("commands") or []
+        if not result.ok or not isinstance(result.body, dict):
+            return
+        data = result.body.get("data")
+        commands = data.get("commands") if isinstance(data, dict) else []
+        if not isinstance(commands, list):
+            return
         for cmd in commands:
+            if not isinstance(cmd, dict):
+                continue
             action = cmd.get("action")
             task_id = cmd.get("task_id")
+            if task_id is None or str(task_id).strip() == "":
+                continue
+            task_id = str(task_id).strip()[:128]
             if action == "start":
-                duration = float(cmd.get("duration_sec") or 300)
+                try:
+                    duration = float(cmd.get("duration_sec") or 300)
+                except (TypeError, ValueError):
+                    duration = 300.0
+                if not math.isfinite(duration) or duration <= 0:
+                    duration = 300.0
+                duration = min(duration, 86400.0)
                 self._enqueue(
                     "ack", self.command_node,
                     f"/api/devices/{self.command_node}/commands/{task_id}/ack",

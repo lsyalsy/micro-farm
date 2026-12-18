@@ -28,8 +28,10 @@ import subprocess
 import sys
 import threading
 import time
+import traceback
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -49,6 +51,12 @@ ZONE_NAMES = {"a": "A区种植区", "b": "B区种植区", "c": "温室育苗区"
 ZONE_FILE = os.path.join(str(BASE_DIR), "zone_videos.json")
 PANEL_HTML = BASE_DIR / "simulator_panel.html"
 HTTP_TIMEOUT = 8.0
+PANEL_MAX_BODY_BYTES = 1 * 1024 * 1024
+PANEL_UPLOAD_MAX_BYTES = 500 * 1024 * 1024
+
+
+class BodyTooLarge(Exception):
+    pass
 
 
 def load_zone_map() -> dict:
@@ -73,20 +81,20 @@ def pid_on_port(port: int):
         if os.name != "nt":
             out = subprocess.run(
                 ["ss", "-ltnp", f"sport = :{int(port)}"],
-                capture_output=True, text=True, timeout=10)
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
             match = re.search(r"pid=(\d+)", out.stdout or "")
             if match:
                 return int(match.group(1))
             out = subprocess.run(
                 ["fuser", f"{int(port)}/tcp"],
-                capture_output=True, text=True, timeout=10)
+                capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
             tokens = (out.stdout or "").strip().split()
             return int(tokens[0]) if tokens and tokens[0].isdigit() else None
         out = subprocess.run(
             ["powershell", "-NoProfile", "-Command",
              f"(Get-NetTCPConnection -LocalPort {int(port)} -State Listen -ErrorAction SilentlyContinue "
              f"| Select-Object -First 1).OwningProcess"],
-            capture_output=True, text=True, timeout=20)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=20)
         t = (out.stdout or "").strip()
         return int(t) if t.isdigit() else None
     except Exception:
@@ -99,7 +107,7 @@ def kill_zone_processes(port: int) -> int:
         pids = set()
         if os.name != "nt":
             out = subprocess.run(["pgrep", "-f", f"camera_service.*--listen[ =]{int(port)}( |$)"],
-                                 capture_output=True, text=True, timeout=10)
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=10)
             pids = {int(token) for token in (out.stdout or "").split() if token.strip().isdigit()}
         else:
             ps = (
@@ -109,7 +117,7 @@ def kill_zone_processes(port: int) -> int:
                 "ForEach-Object { $_.ProcessId }"
             ).format(p=int(port))
             out = subprocess.run(["powershell", "-NoProfile", "-Command", ps],
-                                 capture_output=True, text=True, timeout=30)
+                                 capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
             for token in (out.stdout or "").split():
                 if token.strip().isdigit():
                     pids.add(int(token))
@@ -128,11 +136,13 @@ def kill_zone_processes(port: int) -> int:
 def start_zone_service(port: int, video_path: str):
     args = [sys.executable, os.path.join(str(BASE_DIR), "camera_service.py"),
             "--source", "video", "--video", video_path, "--listen", str(port)]
-    kw = {"cwd": str(BASE_DIR), "stdout": open(os.path.join(str(BASE_DIR), f"_cam_{port}.log"),
-                                               "a", encoding="utf-8"), "stderr": subprocess.STDOUT}
-    if os.name == "nt":
-        kw["creationflags"] = 0x08000000
-    return subprocess.Popen(args, **kw)
+    log_path = os.path.join(str(BASE_DIR), f"_cam_{port}.log")
+    # 使用 with 打开日志文件：Popen 会继承句柄，父进程立即关闭避免 Windows 文件锁泄漏
+    with open(log_path, "a", encoding="utf-8") as log_handle:
+        kw = {"cwd": str(BASE_DIR), "stdout": log_handle, "stderr": subprocess.STDOUT}
+        if os.name == "nt":
+            kw["creationflags"] = 0x08000000
+        return subprocess.Popen(args, **kw)
 
 
 def wait_port_health(port: int, timeout: float = 12.0) -> bool:
@@ -308,36 +318,65 @@ class PanelHandler(BaseHTTPRequestHandler):
     state: SimState = None  # type: ignore
     video_manager: camera_service.VideoManager | None = None
     videos_dir: str = ""
+    timeout = 60.0
 
     def log_message(self, fmt, *args):
         return
 
     def _send(self, status: int, body: bytes, content_type: str = "application/json; charset=utf-8"):
-        self.send_response(status)
-        self.send_header("Content-Type", content_type)
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("Cache-Control", "no-store")
-        self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("X-Frame-Options", "SAMEORIGIN")
+            self.send_header("Referrer-Policy", "same-origin")
+            self.end_headers()
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
 
     def _json(self, payload: dict, status: int = 200):
         self._send(status, json.dumps(payload, ensure_ascii=False).encode("utf-8"))
 
+    def _origin_allowed(self) -> bool:
+        origin = (self.headers.get("Origin") or "").strip()
+        if origin:
+            host = (urlparse(origin).hostname or "").lower()
+            if host not in ("127.0.0.1", "localhost", "::1"):
+                return False
+        sec_fetch_site = (self.headers.get("Sec-Fetch-Site") or "").strip().lower()
+        if sec_fetch_site in ("cross-site", "same-site"):
+            return False
+        return True
+
     def _read_json(self) -> dict:
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            raise ValueError("Content-Length 无效")
+        if length < 0:
+            raise ValueError("Content-Length 无效")
+        if length > PANEL_MAX_BODY_BYTES:
+            raise BodyTooLarge()
         raw = self.rfile.read(length) if length else b"{}"
         try:
-            return json.loads(raw.decode("utf-8"))
-        except Exception:
-            return {}
+            data = json.loads(raw.decode("utf-8"))
+        except Exception as exc:
+            raise ValueError("请求体不是合法 JSON") from exc
+        if not isinstance(data, dict):
+            raise ValueError("请求体必须是 JSON 对象")
+        return data
 
     def do_GET(self):
         path = urlparse(self.path).path
         if path in ("/", "/index.html"):
             try:
                 html = PANEL_HTML.read_text(encoding="utf-8")
-            except OSError as exc:
-                self._send(500, f"缺少面板文件 {PANEL_HTML.name}: {exc}".encode("utf-8"),
+            except OSError:
+                traceback.print_exc()
+                self._send(500, "面板页面加载失败，请检查 simulator_panel.html".encode("utf-8"),
                            "text/plain; charset=utf-8")
                 return
             self._send(200, html.encode("utf-8"), "text/html; charset=utf-8")
@@ -414,11 +453,11 @@ class PanelHandler(BaseHTTPRequestHandler):
         if length <= 0:
             self._json({"ok": False, "message": "上传内容为空"}, 400)
             return
-        if length > 500 * 1024 * 1024:
+        if length > PANEL_UPLOAD_MAX_BYTES:
             self._json({"ok": False, "message": "视频文件不能超过 500MB"}, 413)
             return
         os.makedirs(self.videos_dir, exist_ok=True)
-        tmp_path = os.path.join(self.videos_dir, ".uploading.tmp")
+        tmp_path = os.path.join(self.videos_dir, f".uploading-{uuid.uuid4().hex[:12]}.tmp")
         remaining = length
         try:
             with open(tmp_path, "wb") as out:
@@ -429,18 +468,39 @@ class PanelHandler(BaseHTTPRequestHandler):
                     out.write(chunk)
                     remaining -= len(chunk)
             if remaining > 0:
-                self._json({"ok": False, "message": "上传中断，请重试"}, 400)
-                return
+                raise OSError("上传中断")
             target = os.path.join(self.videos_dir, name)
             os.replace(tmp_path, target)
-        except OSError as exc:
-            self._json({"ok": False, "message": f"保存视频失败：{exc}"}, 500)
+        except OSError:
+            traceback.print_exc()
+            try:
+                if os.path.exists(tmp_path):
+                    os.remove(tmp_path)
+            except OSError:
+                pass
+            self._json({"ok": False, "message": "上传失败或中断，请重试"}, 400)
             return
         ok, message = self.video_manager.load(target, name, length)
         self._json({"ok": ok, "message": "上传成功，" + message if ok else message,
                     "data": self.video_manager.state()}, 200 if ok else 400)
 
     def do_POST(self):
+        if not self._origin_allowed():
+            self._json({"ok": False, "message": "拒绝跨站请求"}, 403)
+            return
+        try:
+            self._do_post()
+        except BodyTooLarge:
+            self._json({"ok": False, "message": "请求体过大（上限 1MB）"}, 413)
+        except ValueError:
+            self._json({"ok": False, "message": "请求参数不正确"}, 400)
+        except (BrokenPipeError, ConnectionResetError):
+            return
+        except Exception:
+            traceback.print_exc()
+            self._json({"ok": False, "message": "服务器内部错误"}, 500)
+
+    def _do_post(self):
         path = urlparse(self.path).path
         if path == "/api/video/upload":
             self._upload_video()
@@ -448,12 +508,12 @@ class PanelHandler(BaseHTTPRequestHandler):
         body = self._read_json()
         state = self.state
         if path == "/api/video/load":
-            name = os.path.basename(str(body.get("name") or ""))
+            name = os.path.basename(str(body.get("name") or "").replace("\\", "/"))
             fp = os.path.join(self.videos_dir, name)
             if self.video_manager is None:
                 self._json({"ok": False, "message": "视频服务未启动"}, 400)
                 return
-            if not name or not os.path.exists(fp):
+            if not name or name in (".", "..") or not os.path.exists(fp):
                 self._json({"ok": False, "message": "找不到视频文件"}, 404)
                 return
             ok, msg = self.video_manager.load(fp, name, os.path.getsize(fp))
@@ -461,10 +521,10 @@ class PanelHandler(BaseHTTPRequestHandler):
                        200 if ok else 400)
             return
         if path == "/api/video/assign":
-            name = os.path.basename(str(body.get("name") or ""))
+            name = os.path.basename(str(body.get("name") or "").replace("\\", "/"))
             zone = str(body.get("zone") or "main")
             fp = os.path.join(self.videos_dir, name)
-            if not name or not os.path.exists(fp):
+            if not name or name in (".", "..") or not os.path.exists(fp):
                 self._json({"ok": False, "message": "找不到视频文件"}, 404)
                 return
             if zone == "main":
@@ -494,8 +554,9 @@ class PanelHandler(BaseHTTPRequestHandler):
                     time.sleep(0.5)
                 try:
                     start_zone_service(port, fp)
-                except Exception as exc:
-                    self._json({"ok": False, "message": f"启动分区视频服务失败：{exc}"}, 500)
+                except Exception:
+                    traceback.print_exc()
+                    self._json({"ok": False, "message": "启动分区视频服务失败，请查看本地日志"}, 500)
                     return
                 ok = wait_port_health(port)
             if ok:
@@ -609,6 +670,7 @@ def start_video_server(manager: camera_service.VideoManager | None, port: int) -
         return server
     except OSError as exc:
         print(f"[警告] 本地视频服务端口 {port} 启动失败：{exc}")
+        print(f"[提示] 可用 --video-port 指定其他端口，或先运行 python simulator/preflight.py 检查端口占用")
         return None
 
 
@@ -671,6 +733,8 @@ def run(args) -> None:
             print(f"[面板] 本地操作页面：http://127.0.0.1:{args.panel_port}")
         except OSError as exc:
             print(f"[警告] 面板端口 {args.panel_port} 启动失败：{exc}")
+            print(f"[提示] 可改用其他端口启动，例如 --panel-port {args.panel_port + 1}；"
+                  f"或先运行 python simulator/preflight.py 检查端口占用")
 
     if args.no_backfill:
         args.backfill = 0
@@ -705,6 +769,11 @@ def run(args) -> None:
 
 
 def main() -> None:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(errors="replace")  # Windows 旧控制台编码兜底
+        except Exception:
+            pass
     parser = argparse.ArgumentParser(description="Computer微农园 配置驱动模拟器（带本地控制面板）")
     parser.add_argument("--config", default=None, help="YAML 配置文件路径（默认 simulator/config.yaml）")
     parser.add_argument("--url", default="http://127.0.0.1:5001", help="平台地址")
@@ -726,8 +795,24 @@ def main() -> None:
     parser.add_argument("--video-width", type=int, default=640, help="视频处理宽度")
     parser.add_argument("--videos-dir", default=str(BASE_DIR / "videos"), help="本地视频目录（拖拽上传保存位置）")
     parser.add_argument("--no-video", action="store_true", help="不启动本地视频摄像头服务")
+    parser.add_argument("--self-test", action="store_true",
+                        help="运行本地一键自检（等价于 python simulator/preflight.py）")
     args = parser.parse_args()
-    run(args)
+    if args.self_test:
+        import preflight
+        sys.exit(preflight.run_cli(["--config", args.config or str(BASE_DIR / "config.yaml"),
+                                    "--url", args.url,
+                                    "--panel-port", str(args.panel_port),
+                                    "--video-port", str(args.video_port)]))
+    try:
+        run(args)
+    except KeyboardInterrupt:
+        raise
+    except Exception as exc:
+        print(f"\n[启动失败] {exc.__class__.__name__}: {exc}")
+        print("[提示] 请检查配置文件路径/格式、端口占用与依赖；"
+              "可运行 python simulator/preflight.py 逐项检查。")
+        sys.exit(2)
 
 
 if __name__ == "__main__":
