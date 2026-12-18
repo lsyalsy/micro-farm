@@ -47,6 +47,8 @@ Windows 也可双击根目录 `启动演示.bat` 一键启动演示。可用环�
 | `CAMERA_UPLOAD_FRESH_SECONDS` | `45` | 直传帧超过该秒数未更新则离线 |
 | `CAMERA_BLOCK_PRIVATE_NETWORKS` | `0` | 设为 `1` 时禁止内网/回环摄像头地址（云元数据地址始终拦截） |
 | `DATA_FRESH_SECONDS` | `180` | 大屏实时数据新鲜度阈值 |
+| `SCREEN_BACKFILL_ENABLED` | `0`（关闭） | 大屏演示补点开关：仅显式设为 `1` 时，启动初始化才执行 `ensure_screen_data` 写入演示读数；默认/学校部署不设置或设为 `0` |
+| `SCREEN_BACKFILL_MINUTES` | `61` | 仅补点开启时生效：补点近 N 分钟（默认 61 = 当前分钟 + 前 60 分钟，13 个传感器共 793 条） |
 | `SCREEN_HLS_STREAMS` | `USB=cam/cam1,指派=cam/cam2`（代码默认） | 大屏多路 HLS 完整覆盖（逗号分隔 `标签=路径` 或 `路径`）；只写一路为单卡片模式，空表示不展示卡片 |
 | `SCREEN_HLS_USB_PATH` / `SCREEN_HLS_HUB_PATH` | `cam/cam1` / `cam/cam2` | 分别覆盖 USB 直播、指派画面路径；`SCREEN_HLS_HUB_PATH=` 留空关闭第二路 |
 | `SCREEN_HLS_PATH` | 未设置 | 旧版单路兼容变量：显式设置（含空值）时只展示该路 |
@@ -140,13 +142,14 @@ app/
 │   ├── favicon.svg
 │   ├── camera-offline.jpg
 │   └── video1.svg ~ video4.svg
-├── tests/                # 164 条 pytest 用例（临时 SQLite，不依赖外部服务）
+├── tests/                # 168 条 pytest 用例（临时 SQLite，不依赖外部服务）
 │   ├── test_app.py       # 后端接口与功能（含跨农园隔离、摄像头直传、性能回归）
 │   ├── test_security.py  # 安全项：上传、Cookie、SSRF、设备鉴权、越权、XSS
 │   ├── test_cleanup.py   # FRP 清理与 Windows .bat 编码/换行回归检查
 │   ├── test_simulator.py / test_simulator_hardening.py / test_protocols.py
 │   ├── test_hardware_pins.py / test_hls.py / test_ui_mobile.py / test_edge_systemd.py
 │   ├── test_dual_video.py # 8200 外部占用 + 8210 视频中枢、多 HLS 双卡片、推流看门狗/双路配置
+│   ├── test_screen_backfill.py # 补点默认关闭、演示开启与清理脚本 dry-run/apply
 │   └── test_parity_features.py
 ├── tools/
 │   ├── setup_groups.py         # 双微农园分组初始化脚本
@@ -167,7 +170,7 @@ cd app
 TEST_DB_BACKEND=sqlite pytest -q
 ```
 
-测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 **164 条**用例，Linux 下全部通过（约 2 分钟；部分 Unix PTY / systemd 用例在 Windows 上跳过），覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF 防护、XSS 转义、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入、FRP 清理与 Windows .bat 回归、双路视频（8200 外部占用不冲突 + 8210 视频中枢上传/指派/取流）、大屏多 HLS 路径/双卡片/LL-HLS 开关、推流看门狗（假 ffmpeg 卡死杀进程重启与日志脱敏）、三个 systemd 单元渲染，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
+测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 **168 条**用例，Linux 下全部通过（约 2 分钟；部分 Unix PTY / systemd 用例在 Windows 上跳过），覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF 防护、XSS 转义、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入、FRP 清理与 Windows .bat 回归、双路视频（8200 外部占用不冲突 + 8210 视频中枢上传/指派/取流）、大屏多 HLS 路径/双卡片/LL-HLS 开关、推流看门狗（假 ffmpeg 卡死杀进程重启与日志脱敏）、三个 systemd 单元渲染，大屏补点默认关闭/演示开启/清理脚本精确删除，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
 
 ## 6. 主要接口
 
@@ -214,5 +217,7 @@ TEST_DB_BACKEND=sqlite pytest -q
 - 遥测接口按 `reading_uid = node_sn:sensor_code:ts` 去重，模拟节点断点续传；真实固件不携带时间戳，由服务器统一写入当前时间。
 - 灌溉指令使用 `nonce` 唯一约束防重放；网关离线或心跳超过 90 秒时拒绝下发。
 - 普通摄像头流由 Flask 同源代理；直传摄像头由设备主动 HTTP POST，前端定时读取同源最新帧，便于统一处理在线状态、最后一帧和未连接封面。
-- 系统不会自动补齐遥测假数据；大屏与管理端只展示 `DATA_FRESH_SECONDS`（默认 180 秒）内的新数据，超时显示等待数据并将设备标记为离线。
+- 系统默认不会自动补齐遥测/大屏假数据：`create_app()`/gunicorn 启动/HUP 重载/`/healthz`/大屏 GET 均不写补点读数；默认库为空或数据过期时大屏显示空/过期，超时显示等待数据并将设备标记为离线。
+- 仅本地演示需要填充大屏趋势时，显式设置 `SCREEN_BACKFILL_ENABLED=1` 才会在启动初始化时执行 `ensure_screen_data`（按 `SCREEN_BACKFILL_MINUTES`，默认 61 分钟补点）；**学校/生产部署不要开启**。
+- 历史已写入的 793 条演示补点可用 `scripts/cleanup_screen_backfill.py` 清理：默认 dry-run 只统计行数/时间范围/`reading_uid` 范围，确认后加 `--apply` 事务删除；支持 `--created-at "YYYY-MM-DD HH:MM:SS"` 和/或 `--source` 精确匹配（当前 `reading` 表无 `source` 字段时不臆造，按代码写入特征 + `created_at` 精确匹配），不会删除其他时间或其他来源的真实读数。详见 [docs/screen-backfill-cleanup.md](../docs/screen-backfill-cleanup.md)。
 - ESP32-S3 硬件代码在仓库根目录 `hardware/`，需用 Thonny 单独烧录；传感器节点与摄像头节点建议分两块板。

@@ -497,6 +497,8 @@ def test_mixed_protocol_demo_scenario_e2e_backend(tmp_path):
         "UPLOAD_DIR": str(tmp_path / "uploads"),
         "DB_BACKEND": "sqlite",
         "DB_PATH": str(tmp_path / "microfarm_protocols.db"),
+        # 混合协议示例含 S-07/S-08 等扩展传感器，属演示场景：显式开启补点初始化这些传感器
+        "SCREEN_BACKFILL_ENABLED": True,
     })
     client = app.test_client()
     assert client.post("/api/auth/login", json={"username": "admin", "password": "admin123"}).status_code == 200

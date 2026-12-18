@@ -263,6 +263,28 @@ def _env_bool(name: str, default: bool = False) -> bool:
     return raw.strip().lower() in ("1", "true", "yes", "on")
 
 
+def _screen_backfill_enabled(config: dict | None = None) -> bool:
+    """大屏补点开关：默认关闭，仅显式设置 SCREEN_BACKFILL_ENABLED=1 时开启（演示用）。"""
+    cfg = config or {}
+    if "SCREEN_BACKFILL_ENABLED" in cfg and cfg.get("SCREEN_BACKFILL_ENABLED") is not None:
+        raw = cfg.get("SCREEN_BACKFILL_ENABLED")
+    else:
+        raw = os.environ.get("SCREEN_BACKFILL_ENABLED", "0")
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() in ("1", "true", "yes", "on")
+
+
+def _screen_backfill_minutes(config: dict | None = None) -> int:
+    cfg = config or {}
+    raw = cfg.get("SCREEN_BACKFILL_MINUTES") if "SCREEN_BACKFILL_MINUTES" in cfg else os.environ.get("SCREEN_BACKFILL_MINUTES", "61")
+    try:
+        minutes = int(raw if raw not in (None, "") else 61)
+    except (TypeError, ValueError):
+        minutes = 61
+    return max(1, min(minutes, 24 * 60))
+
+
 def _load_or_create_secret_key(app: Flask) -> str:
     """SECRET_KEY 未配置时持久化到实例目录，保证重启后会话不失效。"""
     override = app.config.get("SECRET_KEY_FILE")
@@ -346,6 +368,8 @@ def create_app(config: dict | None = None) -> Flask:
         SCREEN_HLS_HUB_PATH=os.environ.get("SCREEN_HLS_HUB_PATH"),
         SCREEN_HLS_STREAMS=os.environ.get("SCREEN_HLS_STREAMS"),
         SCREEN_HLS_LLHLS=os.environ.get("SCREEN_HLS_LLHLS", "1"),
+        SCREEN_BACKFILL_ENABLED=_env_bool("SCREEN_BACKFILL_ENABLED", False),
+        SCREEN_BACKFILL_MINUTES=int(os.environ.get("SCREEN_BACKFILL_MINUTES", "61") or 61),
         DEVICE_API_TOKEN=os.environ.get("DEVICE_API_TOKEN", ""),
         PERMANENT_SESSION_LIFETIME=timedelta(hours=2),
     )
@@ -426,8 +450,11 @@ def execute(sql: str, args=()) -> int:
     return new_id
 
 
-def ensure_screen_data(con: dbx.Connection) -> None:
-    """补充大屏所需的扩展传感器与近 1 小时明细数据（可重复执行）。"""
+def ensure_screen_data(con: dbx.Connection, minutes: int = 61) -> None:
+    """演示用大屏补点（仅显式开启 SCREEN_BACKFILL_ENABLED=1 时调用）。
+
+    minutes 默认 61（当前分钟 + 前 60 个整分钟），每个时间点 13 个传感器，共 793 条读数。
+    """
     extra_sensors = [
         ("S-07", "wind_speed", "m/s", 0, 20, 0, 5, 2),
         ("S-08", "wind_direction", "°", 0, 360, 0, 5, 2),
@@ -464,9 +491,10 @@ def ensure_screen_data(con: dbx.Connection) -> None:
             "S-13": (10, 28),
         }
         base = datetime.now().replace(second=0, microsecond=0)
-        for i in range(60, -1, -1):
+        span = max(1, int(minutes))
+        for i in range(span - 1, -1, -1):
             ts = (base - timedelta(minutes=i)).isoformat(sep=" ")
-            phase = (60 - i) / 60.0
+            phase = (span - 1 - i) / float(max(1, span - 1))
             for code, (low, high) in ranges.items():
                 sensor = sensors.get(code)
                 if not sensor:
@@ -839,7 +867,8 @@ def init_db(config: dict, camera_url: str | None = None) -> None:
                 "VALUES (?,?,?,?,?,?,?,?)",
                 (1, 1, "SOIL_MOISTURE_LOW", 2, 30, 28.4, 2, "A区1号垄土壤湿度低于下限 30%"),
             )
-        ensure_screen_data(con)
+        if _screen_backfill_enabled(config):
+            ensure_screen_data(con, _screen_backfill_minutes(config))
         ensure_camera_data(con, camera_url or os.environ.get("CAMERA_STREAM_URL", "http://192.168.43.10/stream"))
         normalize_camera_urls(con)
         ensure_feature_tables(con)

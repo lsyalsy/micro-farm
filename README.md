@@ -1,8 +1,9 @@
 # 微农云智（micro-farm）
 
-微农园智慧农业管理平台（物联网课程综合项目，v1.1.0）。基于 **Python 3.10+ / Flask 3 / SQLite / 原生 HTML·CSS·JS·Canvas**，配合 ESP32-S3 传感器节点、ESP32-S3 摄像头节点、电脑端本地模拟器与边缘网关，完成设备上报、环境监测大屏、告警与灌溉控制、视频监控、病虫害识别、用户权限与审计的完整闭环。
+微农园智慧农业管理平台（物联网课程综合项目，v1.1.1）。基于 **Python 3.10+ / Flask 3 / SQLite / 原生 HTML·CSS·JS·Canvas**，配合 ESP32-S3 传感器节点、ESP32-S3 摄像头节点、电脑端本地模拟器与边缘网关，完成设备上报、环境监测大屏、告警与灌溉控制、视频监控、病虫害识别、用户权限与审计的完整闭环。
 
 > v1.1.0 新增 **双路视频 + LL-HLS**：USB 直播固定 `8200 -> cam/cam1`，模拟器上传/指派画面走 `8210 视频中枢 -> cam/cam2`；大屏默认同时展示 `USB` 与 `指派` 两张 HLS 卡片（可配、单路兼容），推流脚本带 20 秒无新帧/发送队列卡死看门狗。
+> v1.1.1 **默认关闭大屏演示补点**（`SCREEN_BACKFILL_ENABLED=0`）：启动/重载/健康检查/大屏 GET 不再写入假读数；仅显式开启演示开关时按 `SCREEN_BACKFILL_MINUTES`（默认 61）补点。历史 793 条补点可用 `scripts/cleanup_screen_backfill.py` 先 dry-run 再清理（见 [docs/screen-backfill-cleanup.md](docs/screen-backfill-cleanup.md)）。
 
 - 完整文档索引：[docs/README.md](docs/README.md)
 - 学校 Ubuntu 服务器一键部署：[deploy/school-server/README.md](deploy/school-server/README.md)
@@ -71,7 +72,7 @@ micro-farm/
 │   ├── requirements.lock       # 锁定依赖（pip freeze，兼容 Python 3.10/3.12）
 │   ├── templates/              # screen.html / login.html / dashboard.html / ops.html
 │   ├── static/                 # 样式、脚本、本地 Bootstrap 5、HLS 播放器、离线占位图
-│   ├── tests/                  # pytest 用例（164 条，临时 SQLite，不依赖外部服务）
+│   ├── tests/                  # pytest 用例（168 条，临时 SQLite，不依赖外部服务）
 │   ├── tools/                  # 分组初始化、夜间检查点等辅助工具
 │   └── deploy/                 # 历史演示环境 systemd / nginx 模板
 ├── deploy/
@@ -81,6 +82,7 @@ micro-farm/
 ├── scripts/
 │   ├── export_wheels.sh        # 导出离线 wheel 缓存
 │   ├── install_offline.sh      # 离线 wheel 安装（调用 school-server/install.sh）
+│   ├── cleanup_screen_backfill.py # 安全清理历史大屏演示补点（默认 dry-run）
 │   └── build_release.sh        # 从干净克隆构建源码发布 zip 并校验
 ├── hardware/                   # ESP32-S3 MicroPython 固件（sensor / camera / relay）
 ├── wokwi/                      # Wokwi ESP32-S3 仿真工程与共享模块同步脚本
@@ -164,7 +166,7 @@ cd app
 TEST_DB_BACKEND=sqlite pytest -q
 ```
 
-- 测试统一使用临时 SQLite 数据库，不连接外部服务；当前共 **164 条**用例，Linux 下全部通过（约 2 分钟；含双路视频 8200 占用/8210 取流、多 HLS 卡片与 LL-HLS 开关、推流看门狗假 ffmpeg 杀进程重启等回归）；
+- 测试统一使用临时 SQLite 数据库，不连接外部服务；当前共 **168 条**用例，Linux 下全部通过（约 2 分钟；含双路视频 8200 占用/8210 取流、多 HLS 卡片与 LL-HLS 开关、推流看门狗假 ffmpeg 杀进程重启等回归，以及大屏补点默认关闭/演示开启/清理脚本 dry-run 与 --apply 精确删除等回归）；
 - 覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF（元数据/重定向）防护、XSS 转义、园区/设备/遥测/阈值告警、看板/历史/CSV、灌溉防重放与设备回执、直传摄像头 Token/最新帧/断线保留、用户管理与删除规则、病虫害识别、审计与 SQL 注入；
 - 另含模拟器配置/物理模型/故障注入/场景回放、LoRa/ZigBee/RS485/WiFi 多协议链路、边缘网关队列与鉴权、systemd 单元与 Wokwi 引脚一致性测试，以及运行时/默认启动脚本不再引用 FRP 的回归测试；
 - 部分 Unix PTY / systemd 相关用例在 Windows 上会自动跳过；
@@ -267,6 +269,8 @@ journalctl -u microfarm-pushcamera -u microfarm-pushcamera-hub -f -n 50
 | `SCREEN_HLS_USB_PATH` / `SCREEN_HLS_HUB_PATH` | `cam/cam1` / `cam/cam2` | 分别覆盖 USB/指派路径；`SCREEN_HLS_HUB_PATH=` 留空关闭第二路 |
 | `SCREEN_HLS_PATH` | 未设置 | 旧版单路兼容变量：显式设置（含空值）时只展示这一路 |
 | `SCREEN_HLS_LLHLS` | `1` | `0` 时前端回退普通 HLS（`lowLatencyMode=false`、`liveSyncDurationCount=2`） |
+| `SCREEN_BACKFILL_ENABLED` | `0`（关闭） | 大屏演示补点开关；仅显式设为 `1` 时启动才调用 `ensure_screen_data` 补演示读数；生产/学校部署不要开启 |
+| `SCREEN_BACKFILL_MINUTES` | `61` | 仅补点开启时生效：补点近 N 分钟（默认 61 = 当前分钟 + 前 60 分钟，13 个传感器共 793 条） |
 | `CAMERA_BLOCK_PRIVATE_NETWORKS` | `0` | 设为 `1` 时禁止配置内网/回环摄像头地址（云元数据地址始终拦截） |
 | `DATA_FRESH_SECONDS` | `180` | 大屏实时数据新鲜度阈值 |
 | `PORT` | `5001`（直接运行 `app.py`） | 本地监听端口；systemd 部署由 `--port` 渲染为 `127.0.0.1:<port>` |
@@ -288,6 +292,7 @@ journalctl -u microfarm-pushcamera -u microfarm-pushcamera-hub -f -n 50
 - SQLite 为单文件数据库，适合课程/小规模部署；gunicorn 默认 `1 worker × 16 threads`，不支持多实例共享同一 SQLite 文件写入；
 - 设备接口在未配置 `DEVICE_API_TOKEN` 时保持开放以兼容本地一键演示；学校/公网部署请使用 `deploy/school-server/install.sh` 自动启用；
 - 摄像头默认允许局域网地址（便于 ESP32/本地视频源演示），对不可信网络请设置 `CAMERA_BLOCK_PRIVATE_NETWORKS=1`；
+- 大屏演示补点默认关闭：空库/过期数据只显示空或过期状态，不会自动造数；本地演示如需补点请显式设置 `SCREEN_BACKFILL_ENABLED=1`（可配 `SCREEN_BACKFILL_MINUTES`，默认 61）；学校/生产部署不要开启，已有历史补点可用 `python3 scripts/cleanup_screen_backfill.py --db <DB> --created-at "<写入时间>"` 先 dry-run 再 `--apply` 清理，详见 [docs/screen-backfill-cleanup.md](docs/screen-backfill-cleanup.md)；
 - `/api/weather` 依赖外部 open-meteo，离线时自动回退到本站传感器最新读数；
 - HLS 直播需自行接入 MediaMTX 等流媒体服务，nginx 配置仅保留 `/hls/` 反代占位（继续用 `/hls/` 同源代理时需同时反代 `cam/cam1` 与 `cam/cam2`）；
 - LL-HLS 需要 MediaMTX `hlsVariant: lowLatency` 与支持 LL-HLS 的 hls.js/Safari；模板已配置但生产 MediaMTX 需管理员单独更新。若网络抖动/浏览器兼容性不佳，用 `SCREEN_HLS_LLHLS=0` 与服务端 `hlsVariant: mpegts` 回退普通 HLS（延迟约 4~8 秒）；
