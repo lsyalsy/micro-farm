@@ -20,12 +20,12 @@ CHIP = "ESP32-S3-WROOM-1 N16R8"
 
 # ---- 传感器与执行器（单板综合节点 sensor/main.py）----
 DHT_MODEL = "DHT22"            # 支持 DHT11 / DHT22，同一 DATA 脚
-DHT_PIN = 4                    # DHT DATA（模块自带 4.7k~10k 上拉）
+DHT_PIN = 4                    # DHT DATA（模块通常自带 10k 上拉；裸传感器需 4.7k~10k）
 LIGHT_ADC_PIN = 5              # 光敏 AO，ADC1_CH4，Wi-Fi 下可用
 SOIL_MOISTURE_ADC_PIN = 6      # 土壤湿度 AO（预留，ADC1_CH5，Wi-Fi 下可用）
 DS18B20_PIN = 7                # DS18B20 DQ（预留，单总线，需 4.7k 上拉到 3V3）
 RGB_PIN = 16                   # 板载 WS2812 DIN（数字输出，非 ADC2 模拟）
-RELAY_PIN = 45                 # 板载继电器 REL（既有板载走线，低电平吸合，strapping 例外）
+RELAY_PIN = 45                 # 板载继电器 REL（既有板载走线，低电平吸合，strapping 例外；复位默认弱下拉）
 RELAY_ACTIVE_LOW = True
 
 # ---- 独立摄像头 / ST7789 回退（camera/main.py、camera/upload_main.py）----
@@ -61,7 +61,7 @@ PIN_ASSIGNMENTS = [
      "note": "WiFi 状态指示；数字脚，不作 ADC 使用"},
     {"id": "relay", "pin": RELAY_PIN, "function": "继电器/水泵控制 REL",
      "peripheral": "GPIO 输出", "direction": "输出", "level": "3.3V 逻辑", "status": "legacy_strapping",
-     "note": "既有板载走线；strapping 脚，上电时保持高电平=继电器释放；新接线请改到空闲 GPIO8/9 等"},
+     "note": "既有板载走线；GPIO45 strapping 复位默认弱下拉(低)，低电平吸合继电器在复位/启动早期可能短暂吸合，固件尽早置高并需脱开负载实测；禁止外加外部上拉（会改变 VDD_SPI），新接线请改到空闲 GPIO8/9"},
     {"id": "lcd_bl", "pin": LCD_BL_PIN, "function": "ST7789 背光 BL",
      "peripheral": "GPIO 输出", "direction": "输出", "level": "3.3V", "status": "used",
      "note": "仅独立摄像头回退固件使用"},
@@ -92,9 +92,11 @@ PIN_ASSIGNMENTS = [
 ]
 
 # strapping 脚：新分配一律避开；既有板载走线在 LEGACY_STRAPPING_EXCEPTIONS 显式登记
+# ESP32-S3 复位默认：GPIO0 弱上拉(1)、GPIO3 浮空、GPIO45 弱下拉(0)、GPIO46 弱下拉(0)
+# GPIO45 同时选择 VDD_SPI 电压，N16R8（3.3V Flash）复位时必须保持低，禁止外部上拉
 STRAPPING_PINS = (0, 3, 45, 46)
 LEGACY_STRAPPING_EXCEPTIONS = {
-    45: "板载继电器 REL（低电平吸合，上电默认高电平释放）",
+    45: "板载继电器 REL（低电平吸合；复位默认弱下拉=低，上电/复位窗口可能短暂吸合，需硬件实测）",
     46: "ST7789 触摸 TP_CS（回退固件未驱动）",
     3: "原厂摄像头回退例程 WiFi 指示灯",
 }
@@ -121,6 +123,12 @@ def used_pins():
     return [item["pin"] for item in PIN_ASSIGNMENTS]
 
 
+def declared_pin_constants():
+    """返回模块顶层全部整数 GPIO 常量，用于与 PIN_ASSIGNMENTS 交叉校验。"""
+    return {name: value for name, value in globals().items()
+            if name.endswith("_PIN") and isinstance(value, int)}
+
+
 def validate_pinmap():
     """校验无重复、未占禁止脚、模拟量未落入 ADC2、strapping 均有显式例外。"""
     errors = []
@@ -136,6 +144,10 @@ def validate_pinmap():
             errors.append("占用了 strapping 引脚 GPIO%s 且未登记例外（%s）" % (pin, item["id"]))
         if pin in ADC2_PINS and item["peripheral"].startswith("ADC"):
             errors.append("模拟量使用了 ADC2 引脚 GPIO%s（%s）" % (pin, item["id"]))
+    assignment_pins = set(seen)
+    for name, pin in declared_pin_constants().items():
+        if pin not in assignment_pins:
+            errors.append("引脚常量 %s=GPIO%s 未登记到 PIN_ASSIGNMENTS" % (name, pin))
     for pin in analog_pins():
         if pin not in range(1, 11):
             errors.append("模拟量 GPIO%s 不在 ADC1（GPIO1~10）范围内" % pin)

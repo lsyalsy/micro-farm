@@ -130,11 +130,10 @@ if ENABLE_DS18B20:
         print("[DS18B20] 初始化失败，回退 DHT 替代:", repr(exc))
         ds18b20 = None
 
-relay = machine.Pin(RELAY_PIN, machine.Pin.OUT)
-if RELAY_ACTIVE_LOW:
-    relay.value(1)
-else:
-    relay.value(0)
+# 以“释放”电平一次性配置输出，尽早避免初始化窗口误吸合；
+# 注意 GPIO45 复位默认弱下拉（低），低电平吸合继电器在复位/启动早期仍可能短暂动作，
+# 必须脱开负载实测；禁止在 GPIO45 外加外部上拉（会影响 VDD_SPI strapping）。
+relay = machine.Pin(RELAY_PIN, machine.Pin.OUT, value=farm_core.relay_level(False, RELAY_ACTIVE_LOW))
 
 # 板载 RGB：优先用 RMT（部分固件 neopixel 有 bug）
 _rgb_rmt = None
