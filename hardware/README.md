@@ -4,12 +4,26 @@
 
 ```text
 hardware/
-├── sensor/main.py          # 普中大板单板综合固件（DHT22 + 光敏 + 继电器 + RGB + OV2640 直传）
+├── pins.py                 # 唯一引脚定义来源（传感器/继电器/RGB/ST7789/保留与禁止脚）
+├── farm_core.py            # 共享协议逻辑（遥测/心跳/回执报文、继电器电平、指令归一化）
+├── onewire.py              # 1-Wire 位驱动（DS18B20 预留）
+├── ds18x20.py              # DS18B20 温度驱动
+├── sensor/main.py          # 普中大板单板综合固件（DHT + 光敏 + 可选土壤/DS18B20 + 继电器 + RGB + OV2640 直传）
 ├── camera/main.py          # 原网页 MJPEG 图传固件（独立摄像头板/回退用）
 ├── camera/upload_main.py   # 独立摄像头定时 JPEG 直传模板
 ├── camera/*.local.py       # 本机私有配置（已被 .gitignore 忽略）
 └── README.md               # 接线、烧录与接口说明
 ```
+
+> 所有固件统一 `import pins` / `import farm_core`，禁止再硬编码 GPIO。完整引脚/保留/禁止表、strapping 例外与 Wokwi 工程说明见 [`docs/hardware-pinmap.md`](../docs/hardware-pinmap.md) 与 [`wokwi/README.md`](../wokwi/README.md)。
+> 烧录时请把 `main.py` 与 `pins.py`、`farm_core.py`（如启用 DS18B20 再带 `onewire.py`、`ds18x20.py`）一并上传到设备根目录。
+>
+> Wokwi 仿真（无真实硬件时验证同一套引脚与协议）：
+> ```bash
+> python3 wokwi/sync_shared.py
+> # 在 Wokwi 导入 wokwi/esp32s3_sensor/ 全部文件并运行
+> ```
+> Wokwi 无 OV2640/ST7789/真实射频模块：摄像头用 `simulator/camera_service.py` 本地视频服务验证，ST7789 用同引脚 ILI9341 等价接线，LoRa/ZigBee/RS485 用 `simulator/sim_links.py` 多协议模拟器验证。
 
 | 文件 | 作用 | 运行方式 |
 |---|---|---|

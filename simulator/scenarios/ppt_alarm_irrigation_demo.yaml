@@ -1,0 +1,44 @@
+# 答辩 PPT 主链路回放：模拟采集 → 湿度越限告警 → 断网缓存 → 恢复补传 → 自动灌溉
+name: ppt_alarm_irrigation_demo
+description: 答辩演示场景：土壤湿度跌破阈值触发告警，网关断网缓存后恢复补传，本地规则自动开阀灌溉并回升。
+speed: 10
+duration: 45
+events:
+  - at: 0
+    type: set_model_state
+    sensor_code: S-02
+    value: 46
+    note: 初始土壤湿度 46%（正常范围）
+  - at: 2
+    type: set_model_state
+    sensor_code: S-02
+    value: 24
+    note: 土壤湿度骤降至 24%，低于阈值 30% 触发告警
+  - at: 3
+    type: report_now
+    note: 立即上报一轮，平台生成阈值告警
+  - at: 5
+    type: fault_inject
+    fault_type: gateway_offline
+    duration: 12
+    note: 网关断网 12 秒，遥测进入本地缓存
+  - at: 8
+    type: note
+    message: 断网期间本地规则仍监测湿度并打开继电器
+  - at: 18
+    type: fault_clear
+    fault_type: gateway_offline
+    note: 网络恢复
+  - at: 20
+    type: report_now
+    note: 缓存遥测按原始时间戳补传
+  - at: 32
+    type: set_actuator
+    mode: auto
+    note: 执行器恢复自动模式
+  - at: 40
+    type: report_now
+    note: 补传完成后刷新大屏数据
+  - at: 45
+    type: note
+    message: 场景结束：告警已生成、缓存已补传、灌溉任务可由平台查询

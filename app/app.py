@@ -22,6 +22,8 @@ import os
 import random
 import secrets
 import socket
+import sqlite3
+import tempfile
 import json
 import sys
 import threading
@@ -36,7 +38,7 @@ from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
 from flask import (Flask, Response, current_app, g, jsonify, redirect, render_template,
-                   request, send_from_directory, session, stream_with_context,
+                   request, send_file, send_from_directory, session, stream_with_context,
                    url_for)
 from flask.json.provider import DefaultJSONProvider
 from werkzeug.exceptions import HTTPException
@@ -137,10 +139,10 @@ class CameraStreamLimiter:
 ROLE_PERMISSIONS = {
     "ADMIN": {"*"},
     "MANAGER": {"farm:view", "farm:edit", "device:view", "device:edit",
-                "data:view", "data:export", "irrigation:control",
+                "data:view", "data:export", "alarm:ack", "irrigation:control",
                 "video:view", "pest:analyze"},
-    "GROWER": {"farm:view", "device:view", "data:view", "irrigation:control",
-               "video:view", "pest:analyze"},
+    "GROWER": {"farm:view", "device:view", "data:view", "alarm:ack",
+               "irrigation:control", "video:view", "pest:analyze"},
     "VIEWER": {"farm:view", "data:view"},
 }
 
@@ -158,11 +160,17 @@ SCREEN_METRICS = {
     "soil_p": ("土壤磷", "mg/kg"),
     "soil_k": ("土壤钾", "mg/kg"),
     "rainfall": ("降雨量", "mm"),
+    "water_level": ("水箱液位", "%"),
 }
 
 
 def now_iso() -> str:
     return datetime.now().replace(microsecond=0).isoformat(sep=" ")
+
+
+def hash_password(password: str) -> str:
+    """口令统一使用 PBKDF2-SHA256 加盐哈希（与答辩/汇报文档口径一致）。"""
+    return generate_password_hash(password, method="pbkdf2:sha256")
 
 
 def _env_bool(name: str, default: bool = False) -> bool:
@@ -651,7 +659,7 @@ def init_db(config: dict, camera_url: str | None = None) -> None:
             for username, name, phone, password, role_code in users:
                 user_id = con.insert(
                     "INSERT INTO sys_user (username, name, phone, password_hash, salt) VALUES (?,?,?,?,?)",
-                    (username, name, phone, generate_password_hash(password), "demo"),
+                    (username, name, phone, hash_password(password), "demo"),
                 )
                 role = con.execute("SELECT role_id FROM sys_role WHERE role_code=?", (role_code,)).fetchone()
                 if role:
@@ -1533,7 +1541,7 @@ def register_routes(app: Flask):
                 or not any(c.isdigit() for c in new_password):
             return fail(42201, "新密码至少 8 位，且同时包含字母和数字", 422)
         execute("UPDATE sys_user SET password_hash=?, updated_at=? WHERE user_id=?",
-                (generate_password_hash(new_password), now_iso(), user["user_id"]))
+                (hash_password(new_password), now_iso(), user["user_id"]))
         audit("PASSWORD_CHANGE", "sys_user", str(user["user_id"]))
         return ok({"user_id": user["user_id"]})
 
@@ -1580,11 +1588,11 @@ def register_routes(app: Flask):
                 "INSERT INTO sys_user (username, name, phone, email, password_hash, salt, status) "
                 "VALUES (?,?,?,?,?,?,1)",
                 (username, name, body.get("phone") or None, body.get("email") or None,
-                 generate_password_hash(password), "demo"))
+                 hash_password(password), "demo"))
         except dbx.IntegrityError:
             return fail(40901, "手机号已存在", 409)
         execute("INSERT INTO sys_user_role (user_id, role_id) VALUES (?,?)", (user_id, role["role_id"]))
-        audit("USER_CREATE", "sys_user", str(user_id))
+        audit("USER_CREATE", "sys_user", str(user_id), detail=username)
         return ok({"user_id": user_id})
 
     @app.put("/api/users/<int:user_id>")
@@ -1614,7 +1622,7 @@ def register_routes(app: Flask):
             if len(password) < 6:
                 return fail(42201, "密码至少 6 位", 422)
             execute("UPDATE sys_user SET password_hash=? WHERE user_id=?",
-                    (generate_password_hash(password), user_id))
+                    (hash_password(password), user_id))
         if role:
             execute("DELETE FROM sys_user_role WHERE user_id=?", (user_id,))
             execute("INSERT INTO sys_user_role (user_id, role_id) VALUES (?,?)", (user_id, role["role_id"]))
@@ -1769,9 +1777,13 @@ def register_routes(app: Flask):
             "WHERE r2.sensor_id=r.sensor_id) ORDER BY s.sensor_id", (cutoff, *farm_args))
         node_sql = " AND farm_id=?" if farm_id > 0 else ""
         node_args = (farm_id,) if farm_id > 0 else ()
-        nodes = query("SELECT status, last_heartbeat FROM sensor_node WHERE 1=1" + node_sql, node_args)
+        nodes = query(
+            "SELECT node_id, node_sn, node_type, location, status, battery, rssi, "
+            "last_heartbeat, gateway_id, farm_id FROM sensor_node WHERE 1=1" + node_sql +
+            " ORDER BY node_id", node_args)
         stale_before = datetime.now() - timedelta(seconds=90)
         node_map: dict[int, int] = {}
+        node_list = []
         for node in nodes:
             is_online = node["status"] == 1 and bool(node["last_heartbeat"])
             if is_online:
@@ -1781,6 +1793,10 @@ def register_routes(app: Flask):
                     is_online = False
             effective_status = 1 if is_online else (2 if node["status"] == 1 else node["status"])
             node_map[effective_status] = node_map.get(effective_status, 0) + 1
+            item = dict(node)
+            item["status"] = effective_status
+            item["online"] = bool(is_online)
+            node_list.append(item)
         alarm_sql = " AND a.farm_id=?" if farm_id > 0 else ""
         alarms = query("SELECT a.*, n.node_sn FROM alarm a LEFT JOIN sensor_node n ON n.node_id=a.node_id "
                        "WHERE 1=1" + alarm_sql + " ORDER BY a.created_at DESC LIMIT 8", node_args)
@@ -1791,6 +1807,7 @@ def register_routes(app: Flask):
                    "total_nodes": sum(node_map.values()),
                    "open_alarms": query_one("SELECT COUNT(*) AS c FROM alarm WHERE status=0" + open_sql,
                                             node_args)["c"],
+                   "nodes": node_list,
                    "alarms": [dict(r) for r in alarms]})
 
     @app.get("/api/farms/<int:farm_id>/history")
@@ -1915,14 +1932,50 @@ def register_routes(app: Flask):
                             [[r[0], r[1], r[2], r[3], "待处理" if r[4] == 0 else ("已确认" if r[4] == 1 else "已关闭"),
                               r[5], r[6]] for r in rows])
 
+    def audit_filters():
+        """解析审计查询条件，API 与 CSV 导出共用，保持同一筛选口径。"""
+        clauses = []
+        args = []
+        action = (request.args.get("action") or "").strip()
+        if action:
+            clauses.append("a.action=?")
+            args.append(action)
+        keyword = (request.args.get("keyword") or request.args.get("q") or "").strip()
+        if keyword:
+            like = f"%{keyword}%"
+            clauses.append("(a.action LIKE ? OR a.object_type LIKE ? OR a.object_id LIKE ? "
+                           "OR a.detail LIKE ? OR u.username LIKE ? OR a.ip LIKE ?)")
+            args.extend([like] * 6)
+        result = (request.args.get("result") or "").strip()
+        if result in ("0", "1"):
+            clauses.append("a.result=?")
+            args.append(int(result))
+        start = (request.args.get("start") or request.args.get("start_time") or "").strip().replace("T", " ")
+        if start:
+            if len(start) == 10:
+                start += " 00:00:00"
+            clauses.append("a.created_at>=?")
+            args.append(start)
+        end = (request.args.get("end") or request.args.get("end_time") or "").strip().replace("T", " ")
+        if end:
+            if len(end) == 10:
+                end += " 23:59:59"
+            clauses.append("a.created_at<=?")
+            args.append(end)
+        where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
+        return where, args
+
     @app.get("/api/export/audit.csv")
     @require_permission("audit:view")
     def export_audit_csv():
-        rows = query("SELECT a.created_at, u.username, a.action, a.object_type, a.object_id, a.result, a.ip "
-                     "FROM audit_log a LEFT JOIN sys_user u ON u.user_id=a.user_id "
-                     "ORDER BY a.log_id DESC LIMIT 5000")
-        return csv_response("audit_logs.csv", ["时间", "用户", "动作", "对象类型", "对象", "结果", "IP"],
-                            [[r[0], r[1] or "", r[2], r[3], r[4], "成功" if r[5] else "失败", r[6]] for r in rows])
+        where, args = audit_filters()
+        rows = query("SELECT a.created_at, u.username, a.action, a.object_type, a.object_id, a.result, a.ip, a.detail "
+                     "FROM audit_log a LEFT JOIN sys_user u ON u.user_id=a.user_id"
+                     + where + " ORDER BY a.log_id DESC LIMIT 5000", tuple(args))
+        return csv_response("audit_logs.csv",
+                            ["时间", "用户", "动作", "对象类型", "对象", "结果", "IP", "详情"],
+                            [[r[0], r[1] or "", r[2], r[3], r[4], "成功" if r[5] else "失败", r[6], r[7] or ""]
+                             for r in rows])
 
     # ---------------- 健康检查
     @app.get("/healthz")
@@ -2706,6 +2759,60 @@ def register_routes(app: Flask):
                      (farm_id,) if farm_id is not None else ())
         return ok([dict(r) for r in rows])
 
+    @app.post("/api/gateways")
+    @require_permission("device:edit")
+    def api_create_gateway():
+        body = request.get_json(silent=True) or {}
+        sn = (body.get("gateway_sn") or "").strip()
+        if not sn:
+            return fail(42201, "网关编号必填", 422)
+        try:
+            farm_id = int(body.get("farm_id") or 1)
+        except (TypeError, ValueError):
+            return fail(42201, "farm_id 必须是整数", 422)
+        if not query_one("SELECT 1 FROM farm WHERE farm_id=? AND status=1", (farm_id,)):
+            return fail(40401, "园区不存在", 404)
+        if query_one("SELECT 1 FROM gateway WHERE gateway_sn=?", (sn,)):
+            return fail(40901, "网关编号已存在", 409)
+        gateway_id = execute(
+            "INSERT INTO gateway (gateway_sn, model, firmware, ip, mac, status, last_heartbeat, farm_id) "
+            "VALUES (?,?,?,?,?,0,?,?)",
+            (sn, body.get("model") or "ESP32-S3", body.get("firmware") or "",
+             body.get("ip") or "", body.get("mac") or None, now_iso(), farm_id))
+        audit("GATEWAY_CREATE", "gateway", str(gateway_id), detail=sn)
+        return ok({"gateway_id": gateway_id, "gateway_sn": sn})
+
+    @app.put("/api/gateways/<int:gateway_id>")
+    @require_permission("device:edit")
+    def api_update_gateway(gateway_id):
+        gateway = query_one("SELECT * FROM gateway WHERE gateway_id=?", (gateway_id,))
+        if not gateway:
+            return fail(40401, "网关不存在", 404)
+        body = request.get_json(silent=True) or {}
+        status = int(body.get("status", gateway["status"]))
+        if status not in (0, 1, 2):
+            return fail(42201, "网关状态不合法", 422)
+        execute("UPDATE gateway SET model=?, firmware=?, ip=?, mac=?, status=?, updated_at=? "
+                "WHERE gateway_id=?",
+                (body.get("model", gateway["model"]), body.get("firmware", gateway["firmware"]),
+                 body.get("ip", gateway["ip"]), body.get("mac", gateway["mac"]),
+                 status, now_iso(), gateway_id))
+        audit("GATEWAY_UPDATE", "gateway", str(gateway_id))
+        return ok({"gateway_id": gateway_id})
+
+    @app.delete("/api/gateways/<int:gateway_id>")
+    @require_permission("device:edit")
+    def api_delete_gateway(gateway_id):
+        gateway = query_one("SELECT * FROM gateway WHERE gateway_id=?", (gateway_id,))
+        if not gateway:
+            return fail(40401, "网关不存在", 404)
+        nodes = query_one("SELECT COUNT(*) AS c FROM sensor_node WHERE gateway_id=?", (gateway_id,))["c"]
+        if nodes:
+            return fail(40901, "网关下仍有节点，无法删除", 409)
+        execute("DELETE FROM gateway WHERE gateway_id=?", (gateway_id,))
+        audit("GATEWAY_DELETE", "gateway", str(gateway_id), detail=gateway["gateway_sn"])
+        return ok({"gateway_id": gateway_id})
+
     @app.post("/api/devices")
     @require_permission("device:edit")
     def api_create_device():
@@ -2876,6 +2983,28 @@ def register_routes(app: Flask):
         return ok({"inserted": inserted, "skipped": skipped, "seq": body.get("seq")})
 
     # ---------------- 控制
+    def config_value(key: str, default: str = "") -> str:
+        row = query_one("SELECT config_value FROM system_config WHERE config_key=?", (key,))
+        return str(row["config_value"]) if row and row["config_value"] is not None else default
+
+    def irrigation_level_guard(farm_id: int) -> str | None:
+        """可选液位保护：仅当 system_config 配置了 irrigation.min_water_level > 0 时生效。"""
+        try:
+            minimum = float(config_value("irrigation.min_water_level", "0") or 0)
+        except (TypeError, ValueError):
+            minimum = 0.0
+        if minimum <= 0:
+            return None
+        row = query_one(
+            "SELECT r.value, r.ts FROM reading r JOIN sensor s ON s.sensor_id=r.sensor_id "
+            "WHERE r.farm_id=? AND s.measure_type='water_level' AND r.quality<>2 "
+            "ORDER BY r.ts DESC, r.reading_id DESC LIMIT 1", (farm_id,))
+        if not row:
+            return f"未获取到液位读数，已拒绝启动灌溉（要求不低于 {minimum}）"
+        if float(row["value"]) < minimum:
+            return f"当前液位 {round(float(row['value']), 2)} 低于安全下限 {minimum}，已拒绝启动灌溉"
+        return None
+
     @app.post("/api/control/irrigation")
     @require_permission("irrigation:control")
     def api_irrigation():
@@ -2894,17 +3023,25 @@ def register_routes(app: Flask):
             return fail(50301, "网关离线，无法下发指令", 503)
         if query_one("SELECT 1 FROM irrigation_task WHERE nonce=?", (nonce,)):
             return fail(40901, "重复指令（nonce 已使用）", 409)
+        if action == "start":
+            guard = irrigation_level_guard(gateway["farm_id"])
+            if guard:
+                audit("IRRIGATION_REJECTED", "gateway", str(gateway["gateway_id"]),
+                      result=0, detail=f"liquid_level: {guard}")
+                return fail(40902, guard, 409)
         raw_duration = body.get("duration", 300)
         duration = int(raw_duration) if action == "start" and raw_duration is not None else None
         if action == "start" and (duration is None or not 1 <= duration <= 3600):
             return fail(42201, "start 时长必须在 1~3600 秒之间", 422)
+        confirmed = bool(body.get("confirmed", True))
         task_id = execute(
             "INSERT INTO irrigation_task (farm_id, gateway_id, action, duration_sec, operator_id, status, nonce, started_at) "
             "VALUES (?,?,?,?,?,?,?,?)",
             (gateway["farm_id"], gateway["gateway_id"], action, duration,
              session["user_id"], 0, nonce, None))
-        audit("IRRIGATION_CONTROL", "gateway", str(gateway["gateway_id"]), detail=f"{action} {nonce}")
-        return ok({"task_id": task_id, "status": "待设备执行"})
+        audit("IRRIGATION_CONTROL", "gateway", str(gateway["gateway_id"]),
+              detail=f"{action} {nonce} confirmed={confirmed}")
+        return ok({"task_id": task_id, "status": "待设备执行", "confirmed": confirmed})
 
     @app.get("/api/irrigation/tasks")
     @login_required
@@ -2975,6 +3112,51 @@ def register_routes(app: Flask):
         audit("THRESHOLD_UPDATE", "threshold_rule", str(rule_id))
         return ok({"rule_id": rule_id})
 
+    @app.post("/api/thresholds")
+    @require_permission("farm:edit")
+    def api_create_threshold():
+        body = request.get_json(silent=True) or {}
+        farm_id = int(body.get("farm_id") or 1)
+        metric = (body.get("metric") or "").strip()
+        if metric not in SCREEN_METRICS:
+            return fail(42201, "指标类型不存在", 422)
+        if not query_one("SELECT 1 FROM farm WHERE farm_id=? AND status=1", (farm_id,)):
+            return fail(40401, "园区不存在", 404)
+        try:
+            min_value = body.get("min_value")
+            max_value = body.get("max_value")
+            min_value = None if min_value in (None, "") else float(min_value)
+            max_value = None if max_value in (None, "") else float(max_value)
+            consecutive = int(body.get("consecutive", 3))
+            notify_level = int(body.get("notify_level", 2))
+        except (TypeError, ValueError):
+            return fail(42201, "阈值参数格式不正确", 422)
+        if min_value is None and max_value is None:
+            return fail(42201, "至少填写下限或上限", 422)
+        if min_value is not None and max_value is not None and min_value >= max_value:
+            return fail(42201, "下限必须小于上限", 422)
+        if not 1 <= consecutive <= 10 or notify_level not in (1, 2, 3):
+            return fail(42201, "连续次数或告警等级不合法", 422)
+        if query_one("SELECT 1 FROM threshold_rule WHERE farm_id=? AND metric=?", (farm_id, metric)):
+            return fail(40901, "该园区此指标阈值规则已存在", 409)
+        rule_id = execute(
+            "INSERT INTO threshold_rule (farm_id, metric, min_value, max_value, consecutive, notify_level, enabled) "
+            "VALUES (?,?,?,?,?,?,?)",
+            (farm_id, metric, min_value, max_value, consecutive, notify_level,
+             int(body.get("enabled", 1))))
+        audit("THRESHOLD_CREATE", "threshold_rule", str(rule_id), detail=metric)
+        return ok({"rule_id": rule_id})
+
+    @app.delete("/api/thresholds/<int:rule_id>")
+    @require_permission("farm:edit")
+    def api_delete_threshold(rule_id):
+        rule = query_one("SELECT * FROM threshold_rule WHERE rule_id=?", (rule_id,))
+        if not rule:
+            return fail(40401, "阈值规则不存在", 404)
+        execute("DELETE FROM threshold_rule WHERE rule_id=?", (rule_id,))
+        audit("THRESHOLD_DELETE", "threshold_rule", str(rule_id), detail=rule["metric"])
+        return ok({"rule_id": rule_id})
+
     # ---------------- 告警
     @app.get("/api/alarms")
     @login_required
@@ -2993,16 +3175,41 @@ def register_routes(app: Flask):
         sql += " ORDER BY a.created_at DESC LIMIT 50"
         return ok([dict(r) for r in query(sql, args)])
 
+    def alarm_action_permission(fn):
+        @wraps(fn)
+        @require_permission("alarm:ack")
+        def wrapper(*args, **kwargs):
+            return fn(*args, **kwargs)
+        return wrapper
+
     @app.post("/api/alarms/<int:alarm_id>/ack")
-    @login_required
+    @alarm_action_permission
     def api_ack_alarm(alarm_id):
         alarm = query_one("SELECT * FROM alarm WHERE alarm_id=?", (alarm_id,))
         if not alarm:
             return fail(40401, "告警不存在", 404)
+        if alarm["status"] != 0:
+            return fail(40901, "告警已确认或已关闭", 409)
         execute("UPDATE alarm SET status=1, acknowledged_by=?, acknowledged_at=? WHERE alarm_id=?",
                 (session["user_id"], now_iso(), alarm_id))
         audit("ALARM_ACK", "alarm", str(alarm_id))
         return ok({"alarm_id": alarm_id, "status": 1})
+
+    @app.post("/api/alarms/<int:alarm_id>/close")
+    @alarm_action_permission
+    def api_close_alarm(alarm_id):
+        alarm = query_one("SELECT * FROM alarm WHERE alarm_id=?", (alarm_id,))
+        if not alarm:
+            return fail(40401, "告警不存在", 404)
+        if alarm["status"] == 0:
+            execute("UPDATE alarm SET acknowledged_by=COALESCE(acknowledged_by, ?), "
+                    "acknowledged_at=COALESCE(acknowledged_at, ?), status=2, closed_at=? WHERE alarm_id=?",
+                    (session["user_id"], now_iso(), now_iso(), alarm_id))
+        else:
+            execute("UPDATE alarm SET status=2, closed_at=COALESCE(closed_at, ?) WHERE alarm_id=?",
+                    (now_iso(), alarm_id))
+        audit("ALARM_CLOSE", "alarm", str(alarm_id))
+        return ok({"alarm_id": alarm_id, "status": 2})
 
     # ---------------- 病虫害识别
     @app.post("/api/pest/analyze")
@@ -3254,12 +3461,128 @@ def register_routes(app: Flask):
     def api_snapshots_now():
         return ok({"count": snapshot_all_cameras(app)})
 
+    # ---------------- 模拟采集（演示与回归）
+    SIMULATE_RANGES = {
+        "S-01": (19.0, 22.5), "S-02": (42.0, 50.0), "S-03": (5.1, 5.6),
+        "S-04": (18.0, 23.0), "S-05": (58.0, 72.0), "S-06": (28000, 42000),
+        "S-07": (3.2, 5.6), "S-08": (120, 180), "S-09": (90, 120),
+        "S-10": (22, 30), "S-11": (130, 160), "S-12": (1.4, 2.2),
+        "S-13": (10, 28),
+    }
+
+    @app.post("/api/simulate")
+    @login_required
+    def api_simulate():
+        if not (has_permission("farm:edit") or has_permission("irrigation:control")):
+            return fail(40301, "无权限触发模拟采集", 403)
+        body = request.get_json(silent=True) or {}
+        farm_id = int(body.get("farm_id") or optional_farm_id() or 1)
+        farm = query_one("SELECT * FROM farm WHERE farm_id=? AND status=1", (farm_id,))
+        if not farm:
+            return fail(40401, "园区不存在", 404)
+        rows = query(
+            "SELECT s.*, n.node_sn, n.node_id, n.farm_id FROM sensor s "
+            "JOIN sensor_node n ON n.node_id=s.node_id "
+            "WHERE n.farm_id=? AND s.status=1 ORDER BY s.sensor_id", (farm_id,))
+        ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:23]
+        inserted = skipped = 0
+        for sensor in rows:
+            if sensor["sensor_code"] not in SIMULATE_RANGES or sensor["measure_type"] == "rainfall_hourly":
+                continue
+            low, high = SIMULATE_RANGES[sensor["sensor_code"]]
+            value = round(random.uniform(low, high), 2)
+            uid = f"{sensor['node_sn']}:{sensor['sensor_code']}:{ts}"
+            cur = get_db().execute(
+                "INSERT INTO reading (reading_uid, sensor_id, node_id, farm_id, ts, value, unit, quality) "
+                "SELECT ?,?,?,?,?,?,?,0 WHERE NOT EXISTS (SELECT 1 FROM reading WHERE reading_uid=?)",
+                (uid, sensor["sensor_id"], sensor["node_id"], sensor["farm_id"], ts,
+                 value, sensor["unit"], uid))
+            if cur.rowcount:
+                inserted += 1
+                evaluate_threshold(farm_id, sensor, sensor["node_id"], value, ts)
+                trigger_auto_rules(farm_id, sensor["sensor_code"], value)
+            else:
+                skipped += 1
+        ts_iso = now_iso()
+        execute("UPDATE sensor_node SET status=1, last_heartbeat=? WHERE farm_id=?", (ts_iso, farm_id))
+        execute("UPDATE gateway SET status=1, last_heartbeat=? WHERE farm_id=?", (ts_iso, farm_id))
+        get_db().commit()
+        audit("SIMULATE_COLLECT", "farm", str(farm_id), detail=f"inserted={inserted} skipped={skipped}")
+        return ok({"farm_id": farm_id, "inserted": inserted, "skipped": skipped, "ts": ts})
+
+    # ---------------- 系统配置与备份
+    @app.get("/api/system-config")
+    @require_permission("user:manage")
+    def api_system_config():
+        rows = query("SELECT * FROM system_config ORDER BY config_key")
+        return ok([dict(r) for r in rows])
+
+    @app.put("/api/system-config/<path:config_key>")
+    @require_permission("user:manage")
+    def api_update_system_config(config_key):
+        key = (config_key or "").strip()
+        parts = key.split(".")
+        allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-"
+        if (not key or len(key) > 80 or any(not part or any(c not in allowed for c in part)
+                                           for part in parts)):
+            return fail(42201, "配置项名称不合法", 422)
+        body = request.get_json(silent=True) or {}
+        if "value" not in body and "config_value" not in body:
+            return fail(42201, "缺少配置值", 422)
+        value = body.get("value", body.get("config_value"))
+        value = "" if value is None else str(value).strip()
+        if len(value) > 500:
+            return fail(42201, "配置值过长", 422)
+        existing = query_one("SELECT * FROM system_config WHERE config_key=?", (key,))
+        if existing:
+            execute("UPDATE system_config SET config_value=?, updated_at=? WHERE config_key=?",
+                    (value, now_iso(), key))
+        else:
+            execute("INSERT INTO system_config (config_key, config_value, description, updated_at) "
+                    "VALUES (?,?,?,?)", (key, value, str(body.get("description") or ""), now_iso()))
+        audit("SYSTEM_CONFIG_UPDATE", "system_config", key, detail=f"value={value}")
+        return ok({"config_key": key, "config_value": value})
+
+    @app.get("/api/system/backup")
+    @require_permission("user:manage")
+    def api_system_backup():
+        backend = str(current_app.config.get("DB_BACKEND", "sqlite")).lower()
+        if backend != "sqlite":
+            return fail(42201, "当前数据库后端不支持在线文件备份，请使用数据库自带备份工具", 422)
+        source_path = Path(str(current_app.config.get("DB_PATH") or (BASE_DIR / "microfarm.db")))
+        if not source_path.is_absolute():
+            source_path = BASE_DIR / source_path
+        if not source_path.is_file():
+            return fail(40401, "数据库文件不存在", 404)
+        tmp = tempfile.NamedTemporaryFile(prefix="microfarm_backup_", suffix=".db", delete=False)
+        tmp.close()
+        try:
+            src = sqlite3.connect(str(source_path))
+            dst = sqlite3.connect(tmp.name)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
+            audit("SYSTEM_BACKUP", "database", "sqlite", detail=source_path.name)
+            return send_file(tmp.name, as_attachment=True,
+                             download_name=f"microfarm_backup_{datetime.now().strftime('%Y%m%d_%H%M%S')}.db",
+                             mimetype="application/octet-stream")
+        except Exception:
+            try:
+                os.unlink(tmp.name)
+            except OSError:
+                pass
+            raise
+
     # ---------------- 审计
     @app.get("/api/audit-logs")
     @require_permission("audit:view")
     def api_audit():
-        rows = query("SELECT a.*, u.username FROM audit_log a LEFT JOIN sys_user u ON u.user_id=a.user_id "
-                     "ORDER BY a.log_id DESC LIMIT 100")
+        where, args = audit_filters()
+        limit = min(max(request.args.get("limit", 100, type=int) or 100, 1), 1000)
+        rows = query("SELECT a.*, u.username FROM audit_log a LEFT JOIN sys_user u ON u.user_id=a.user_id"
+                     + where + " ORDER BY a.log_id DESC LIMIT ?", tuple(args + [limit]))
         return ok([dict(r) for r in rows])
 
 

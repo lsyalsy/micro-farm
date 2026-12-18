@@ -14,18 +14,18 @@
      平台会自动补全为 http://<IP>:81/stream，并走 80 端口 /capture 抓拍；
      所属微农园为 SMU微农园（在管理端切换微农园后配置）。
 
-接线（与普中原版一致，不要改动）：
+接线（与普中原版一致，不要改动；引脚统一见 hardware/pins.py 与 docs/hardware-pinmap.md）：
     GND  -- GND
     VCC  -- 3V3
-    SCL  -- GPIO21
-    SDI  -- GPIO47
-    RST  -- EN
-    RS   -- GPIO41
-    BL   -- GPIO14
-    SDO  -- GPIO48
-    CS   -- GPIO42
-    TP_CS-- GPIO46
-    TP_PEN- GPIO2
+    SCL  -- GPIO21 (pins.LCD_SCL_PIN)
+    SDI  -- GPIO47 (pins.LCD_SDI_PIN)
+    RST  -- EN     (pins.LCD_RST_PIN)
+    RS   -- GPIO41 (pins.LCD_RS_PIN)
+    BL   -- GPIO14 (pins.LCD_BL_PIN)
+    SDO  -- GPIO48 (pins.LCD_SDO_PIN)
+    CS   -- GPIO42 (pins.LCD_CS_PIN)
+    TP_CS-- GPIO46 (pins.LCD_TP_CS_PIN)
+    TP_PEN- GPIO2  (pins.LCD_TP_PEN_PIN)
 
 与普中原版相比改了 4 处：
   1) WiFi 账号密码改为由用户填写，并在连接前清理残留连接状态
@@ -40,6 +40,8 @@
 import time
 import network
 from machine import Pin
+
+import pins
 
 # ==================== 用户配置区（只改这里） ====================
 SSID = "your-wifi"        # 你的 2.4G WiFi 名称（ESP32 不支持 5G 频段）
@@ -66,8 +68,8 @@ STATUS_MSG = {
 # ------------------------------------------------------------------
 # 第 1 步：LCD 背光（原版放在最前面，这里保持，用来尽早点亮屏幕）
 # ------------------------------------------------------------------
-lcd_bk = Pin(14, Pin.OUT, value=1)      # GPIO14 输出高电平 → 背光点亮
-print("[OK] 背光 GPIO14 = 1")
+lcd_bk = Pin(pins.LCD_BL_PIN, Pin.OUT, value=1)  # pins.LCD_BL_PIN 输出高电平 → 背光点亮
+print("[OK] 背光 GPIO{} = 1".format(pins.LCD_BL_PIN))
 
 
 # ------------------------------------------------------------------
@@ -122,7 +124,7 @@ def wifi_connect():
     print("[WIFI] 正在连接 %s ..." % SSID)
     wlan.connect(SSID, PASSWORD)
 
-    led = Pin(3, Pin.OUT)               # 板载 WiFi 指示灯
+    led = Pin(pins.WIFI_LED_PIN, Pin.OUT)  # 板载 WiFi 指示灯（pins.WIFI_LED_PIN）
     t0 = time.time()
     while not wlan.isconnected():
         if time.time() - t0 > WIFI_TIMEOUT:

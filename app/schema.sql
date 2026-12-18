@@ -351,6 +351,7 @@ INSERT OR IGNORE INTO sys_permission (code, name, module) VALUES
     ('device:edit',      '编辑设备',       'M3'),
     ('data:view',        '查看数据',       'M4'),
     ('data:export',      '导出数据',       'M6'),
+    ('alarm:ack',        '告警确认与关闭', 'M6'),
     ('irrigation:control','灌溉控制',      'M6'),
     ('video:view',       '查看视频',       'M7'),
     ('pest:analyze',     '病虫害识别',     'M8'),
@@ -366,13 +367,13 @@ SELECT r.role_id, p.permission_id
 FROM sys_role r, sys_permission p
 WHERE r.role_code = 'MANAGER'
   AND p.code IN ('farm:view','farm:edit','device:view','device:edit','data:view',
-                 'data:export','irrigation:control','video:view','pest:analyze');
+                 'data:export','alarm:ack','irrigation:control','video:view','pest:analyze');
 
 INSERT OR IGNORE INTO sys_role_permission (role_id, permission_id)
 SELECT r.role_id, p.permission_id
 FROM sys_role r, sys_permission p
 WHERE r.role_code = 'GROWER'
-  AND p.code IN ('farm:view','device:view','data:view','irrigation:control',
+  AND p.code IN ('farm:view','device:view','data:view','alarm:ack','irrigation:control',
                  'video:view','pest:analyze');
 
 INSERT OR IGNORE INTO sys_role_permission (role_id, permission_id)
@@ -387,4 +388,5 @@ INSERT OR IGNORE INTO system_config (config_key, config_value, description) VALU
     ('alarm.retention_days', '365',   '告警与识别报告保留天数'),
     ('video.retention_days', '7',     '录像保留天数'),
     ('pest.high_confidence', '0.80',  '高置信度自动推送阈值'),
-    ('pest.review_confidence', '0.60','人工复核下限阈值');
+    ('pest.review_confidence', '0.60','人工复核下限阈值'),
+    ('irrigation.min_water_level', '0', '灌溉启动最低液位（0 表示不启用液位保护）');

@@ -411,6 +411,7 @@ BEGIN
         (N'device:edit',       N'编辑设备',       N'M3'),
         (N'data:view',         N'查看数据',       N'M4'),
         (N'data:export',       N'导出数据',       N'M6'),
+        (N'alarm:ack',         N'告警确认与关闭', N'M6'),
         (N'irrigation:control',N'灌溉控制',       N'M6'),
         (N'video:view',        N'查看视频',       N'M7'),
         (N'pest:analyze',      N'病虫害识别',     N'M8'),
@@ -431,7 +432,7 @@ SELECT r.role_id, p.permission_id
 FROM dbo.sys_role r CROSS JOIN dbo.sys_permission p
 WHERE r.role_code = N'MANAGER'
   AND p.code IN (N'farm:view', N'farm:edit', N'device:view', N'device:edit', N'data:view',
-                 N'data:export', N'irrigation:control', N'video:view', N'pest:analyze')
+                 N'data:export', N'alarm:ack', N'irrigation:control', N'video:view', N'pest:analyze')
   AND NOT EXISTS (SELECT 1 FROM dbo.sys_role_permission rp
                   WHERE rp.role_id = r.role_id AND rp.permission_id = p.permission_id);
 GO
@@ -440,7 +441,7 @@ INSERT INTO dbo.sys_role_permission (role_id, permission_id)
 SELECT r.role_id, p.permission_id
 FROM dbo.sys_role r CROSS JOIN dbo.sys_permission p
 WHERE r.role_code = N'GROWER'
-  AND p.code IN (N'farm:view', N'device:view', N'data:view', N'irrigation:control',
+  AND p.code IN (N'farm:view', N'device:view', N'data:view', N'alarm:ack', N'irrigation:control',
                  N'video:view', N'pest:analyze')
   AND NOT EXISTS (SELECT 1 FROM dbo.sys_role_permission rp
                   WHERE rp.role_id = r.role_id AND rp.permission_id = p.permission_id);
