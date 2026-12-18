@@ -78,15 +78,18 @@ render_unit() {
 
 render_unit microfarm-gateway.service
 render_unit microfarm-pushcamera.service
+render_unit microfarm-pushcamera-hub.service
 
 systemctl daemon-reload
-systemctl enable --now microfarm-gateway.service microfarm-pushcamera.service
+systemctl enable --now microfarm-gateway.service microfarm-pushcamera.service microfarm-pushcamera-hub.service
 
 echo "[完成] 已启用并启动："
-echo "  systemctl status microfarm-gateway.service microfarm-pushcamera.service"
+echo "  systemctl status microfarm-gateway.service microfarm-pushcamera.service microfarm-pushcamera-hub.service"
 echo "  journalctl -u microfarm-gateway -f"
 echo "  journalctl -u microfarm-pushcamera -f"
+echo "  journalctl -u microfarm-pushcamera-hub -f"
 echo "[提示] 调试时可以先停止服务再前台手动运行："
-echo "  sudo systemctl stop microfarm-gateway microfarm-pushcamera"
+echo "  sudo systemctl stop microfarm-gateway microfarm-pushcamera microfarm-pushcamera-hub"
 echo "  $KIT_DIR/gateway/run_gateway.sh"
 echo "  $KIT_DIR/video/push_camera.sh"
+echo "  PUSH_ROLE=hub $KIT_DIR/video/push_camera.sh"

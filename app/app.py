@@ -59,20 +59,103 @@ def fresh_cutoff(seconds: int | None = None) -> str:
     return (datetime.now() - timedelta(seconds=seconds or DATA_FRESH_SECONDS)).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def screen_hls_payload(config: dict) -> dict:
-    """大屏 HLS 配置：默认 cam/cam1，可用 SCREEN_HLS_PATH 覆盖，URL 始终走同源 /hls/。"""
-    raw = str(config.get("SCREEN_HLS_PATH", "cam/cam1") or "").strip().strip("/")
-    allowed = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
-    parts = raw.split("/") if raw else []
-    if not parts or any(not part or any(ch not in allowed for ch in part) for part in parts):
-        return {"enabled": False, "path": None, "url": None,
-                "type": "application/vnd.apple.mpegurl"}
-    path = "/".join(parts)
+HLS_PATH_CHARS = set("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+
+
+def _normalize_hls_path(raw) -> str | None:
+    text = str(raw or "").strip().strip("/")
+    parts = text.split("/") if text else []
+    if not parts or any(not part or any(ch not in HLS_PATH_CHARS for ch in part) for part in parts):
+        return None
+    return "/".join(parts)
+
+
+def _hls_stream_entry(label, raw_path) -> dict | None:
+    path = _normalize_hls_path(raw_path)
+    if not path:
+        return None
+    label = str(label or "").strip()[:24] or "直播"
     return {
-        "enabled": True,
+        "label": label,
         "path": path,
         "url": f"/hls/{path}/index.m3u8",
         "type": "application/vnd.apple.mpegurl",
+    }
+
+
+def screen_hls_llhls_enabled(config: dict) -> bool:
+    raw = (config or {}).get("SCREEN_HLS_LLHLS", True)
+    if isinstance(raw, bool):
+        return raw
+    return str(raw).strip().lower() not in ("0", "false", "no", "off", "")
+
+
+def screen_hls_streams(config: dict) -> list[dict]:
+    """大屏 HLS 多路配置（默认 USB:cam/cam1、指派:cam/cam2）。
+
+    环境变量优先级：
+      - SCREEN_HLS_STREAMS：完整覆盖，逗号分隔，元素可写 `标签=路径` 或 `路径`；
+        设为空字符串表示不展示 HLS 卡片。
+      - 否则使用 USB/指派两路：SCREEN_HLS_USB_PATH（默认 cam/cam1）、
+        SCREEN_HLS_HUB_PATH（默认 cam/cam2；设为空可关闭第二路）。
+      - 旧变量 SCREEN_HLS_PATH：未同时配置 USB/HUB 时按单路兼容模式只返回这一路。
+    """
+    cfg = config or {}
+    entries: list[dict] = []
+    streams_present = "SCREEN_HLS_STREAMS" in cfg and cfg.get("SCREEN_HLS_STREAMS") is not None
+    streams_raw = str(cfg.get("SCREEN_HLS_STREAMS") or "").strip()
+    if streams_present:
+        for part in streams_raw.split(","):
+            item = part.strip()
+            if not item:
+                continue
+            if "=" in item:
+                label, raw_path = item.split("=", 1)
+            else:
+                label, raw_path = "直播", item
+            entry = _hls_stream_entry(label, raw_path)
+            if entry:
+                entries.append(entry)
+    else:
+        usb_raw = cfg.get("SCREEN_HLS_USB_PATH")
+        legacy_raw = cfg.get("SCREEN_HLS_PATH")
+        hub_present = "SCREEN_HLS_HUB_PATH" in cfg and cfg.get("SCREEN_HLS_HUB_PATH") is not None
+        hub_raw = cfg.get("SCREEN_HLS_HUB_PATH")
+        usb_explicit = bool(str(usb_raw or "").strip())
+        # 显式设置 SCREEN_HLS_PATH（含空字符串）视为旧版单路配置：只展示这一路，
+        # 从而保留旧部署“只配一路/禁用卡片”的兼容语义。
+        legacy_present = "SCREEN_HLS_PATH" in cfg and legacy_raw is not None
+        primary_raw = usb_raw if usb_explicit else (legacy_raw if legacy_present else "cam/cam1")
+        single_legacy = legacy_present and not usb_explicit and not hub_present
+        secondary_raw = "" if single_legacy else (hub_raw if hub_present else "cam/cam2")
+        primary = _hls_stream_entry("USB", primary_raw)
+        if primary:
+            entries.append(primary)
+        secondary = _hls_stream_entry("指派", secondary_raw)
+        if secondary:
+            entries.append(secondary)
+    deduped: list[dict] = []
+    seen: set[str] = set()
+    for entry in entries:
+        if entry["path"] in seen:
+            continue
+        seen.add(entry["path"])
+        deduped.append(entry)
+    return deduped
+
+
+def screen_hls_payload(config: dict) -> dict:
+    """兼容旧前端的单路 HLS 配置（取多路中的第一路），URL 始终走同源 /hls/。"""
+    streams = screen_hls_streams(config)
+    if not streams:
+        return {"enabled": False, "path": None, "url": None,
+                "type": "application/vnd.apple.mpegurl"}
+    first = streams[0]
+    return {
+        "enabled": True,
+        "path": first["path"],
+        "url": first["url"],
+        "type": first["type"],
     }
 
 
@@ -258,7 +341,11 @@ def create_app(config: dict | None = None) -> Flask:
         CAMERA_STREAM_MAX_PER_CAMERA=int(os.environ.get("CAMERA_STREAM_MAX_PER_CAMERA", "4")),
         CAMERA_SNAPSHOT_MAX_FAILURES=int(os.environ.get("CAMERA_SNAPSHOT_MAX_FAILURES", "1")),
         CAMERA_BLOCK_PRIVATE_NETWORKS=_env_bool("CAMERA_BLOCK_PRIVATE_NETWORKS", False),
-        SCREEN_HLS_PATH=os.environ.get("SCREEN_HLS_PATH", "cam/cam1"),
+        SCREEN_HLS_PATH=os.environ.get("SCREEN_HLS_PATH"),
+        SCREEN_HLS_USB_PATH=os.environ.get("SCREEN_HLS_USB_PATH", ""),
+        SCREEN_HLS_HUB_PATH=os.environ.get("SCREEN_HLS_HUB_PATH"),
+        SCREEN_HLS_STREAMS=os.environ.get("SCREEN_HLS_STREAMS"),
+        SCREEN_HLS_LLHLS=os.environ.get("SCREEN_HLS_LLHLS", "1"),
         DEVICE_API_TOKEN=os.environ.get("DEVICE_API_TOKEN", ""),
         PERMANENT_SESSION_LIFETIME=timedelta(hours=2),
     )
@@ -2365,6 +2452,8 @@ def register_routes(app: Flask):
             "alerts": alerts,
             "cameras": {"total": cam_total, "online": cam_online},
             "hls": screen_hls_payload(app.config),
+            "hls_streams": screen_hls_streams(app.config),
+            "hls_llhls": screen_hls_llhls_enabled(app.config),
             "system": {
                 "stack": "采集终端通过统一 HTTP 协议接入；服务端 Flask + SQLite + gunicorn + nginx；前端原生 JS + Canvas",
                 "link": "采集终端 → 边缘网关 HTTP 主动推送 → Flask 入库；执行器轮询指令并 ACK；视频经 Windows MJPEG → VM FFmpeg → RTSP/HLS 或定时图片上传接入",

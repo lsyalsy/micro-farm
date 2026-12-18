@@ -28,9 +28,11 @@ hlsEncryption: false
 hlsAllowOrigins: ["*"]
 # 有推流时持续生成切片，观众首次打开更快出画面
 hlsAlwaysRemux: true
-# mpegts 兼容性最好（hls.js / Safari 原生 / 各类播放器均可），配合 2 秒 IDR 延迟约 4~6 秒
-hlsVariant: mpegts
-hlsSegmentCount: 5
+# LL-HLS（lowLatency）：hls.js lowLatencyMode + liveSyncDurationCount=1，目标 1~3 秒；
+# 若现场网络/浏览器播放不稳定，可回退 hlsVariant: mpegts，并在云端设 SCREEN_HLS_LLHLS=0
+hlsVariant: lowLatency
+# lowLatency 变体要求 hlsSegmentCount >= 7
+hlsSegmentCount: 7
 hlsSegmentDuration: 1s
 hlsPartDuration: 200ms
 hlsSegmentMaxSize: 50M

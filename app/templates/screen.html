@@ -86,13 +86,21 @@
       <section class="panel video-panel">
         <div class="panel-head"><span class="mark"></span><h2>微农园视频监控 · <span id="cameraTitle">0 路接入</span></h2><span class="muted" id="cameraSummary">摄像头 · MJPEG</span></div>
         <div id="cameraGrid" class="video-grid">
-          <figure class="video-card hls-card" id="hlsCard" data-hls="1" hidden>
-            <video id="hlsVideo" class="hls-video" muted autoplay playsinline></video>
-            <div class="cam-offline" id="hlsOffline">
-              <span><b id="hlsOfflineTitle">加载中…</b><small id="hlsOfflineDesc">正在连接 HLS 直播</small></span>
+          <figure class="video-card hls-card" id="hlsCard" data-hls="1" data-hls-index="0" data-hls-role="usb" hidden>
+            <video id="hlsVideo" class="hls-video" data-hls-video muted autoplay playsinline></video>
+            <div class="cam-offline" id="hlsOffline" data-hls-offline>
+              <span><b id="hlsOfflineTitle" data-hls-title>加载中…</b><small id="hlsOfflineDesc" data-hls-desc>正在连接 HLS 直播</small></span>
             </div>
-            <span class="cam-tag" id="hlsTag">HLS</span>
-            <figcaption><i></i><span id="hlsCaption">农园直播 · cam/cam1</span></figcaption>
+            <span class="cam-tag" id="hlsTag" data-hls-tag>HLS</span>
+            <figcaption><i></i><span id="hlsCaption" data-hls-caption>USB · cam/cam1</span></figcaption>
+          </figure>
+          <figure class="video-card hls-card" id="hlsCard2" data-hls="1" data-hls-index="1" data-hls-role="hub" hidden>
+            <video id="hlsVideo2" class="hls-video" data-hls-video muted autoplay playsinline></video>
+            <div class="cam-offline" id="hlsOffline2" data-hls-offline>
+              <span><b id="hlsOfflineTitle2" data-hls-title>加载中…</b><small id="hlsOfflineDesc2" data-hls-desc>正在连接 HLS 直播</small></span>
+            </div>
+            <span class="cam-tag" id="hlsTag2" data-hls-tag>HLS</span>
+            <figcaption><i></i><span id="hlsCaption2" data-hls-caption>指派 · cam/cam2</span></figcaption>
           </figure>
         </div>
       </section>

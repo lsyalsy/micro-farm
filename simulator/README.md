@@ -6,7 +6,7 @@
 
 ```text
 simulator/
-├── 1-启动模拟器与本地视频.bat   # 启动控制面板(8300) + 本地视频摄像头服务(8200)
+├── 1-启动模拟器与本地视频.bat   # 启动面板(8300) + 双路视频：USB 直播 8200 外部 + 指派画面 8210 中枢
 ├── 3-启动真实摄像头中转.bat     # 启动真实 ESP32 摄像头中转(本机 8100，本机调试/推流源)
 ├── computer_simulator.py        # 配置驱动模拟器入口 + 本地控制面板 + 本地视频服务
 ├── preflight.py                 # 本地一键自检（逐项 PASS/FAIL 与失败下一步）
@@ -49,15 +49,24 @@ simulator/
    python simulator/computer_simulator.py --self-test
    ```
    覆盖 Python/依赖、配置加载、面板/视频端口、后端连通、摄像头服务、边缘网关连通，以及 `wifi-http / lora / zigbee / rs485` 四种协议适配器最小收发。常用参数：`--config`、`--url`、`--panel-port`、`--video-port`、`--gateway-url`、`--gateway-token`，也可用 `--skip-backend / --skip-camera / --skip-gateway / --skip-protocols` 跳过未部署项。
-1. 双击 **`1-启动模拟器与本地视频.bat`**
-   - 控制面板：<http://127.0.0.1:8300>
-   - 本地视频摄像头服务：<http://127.0.0.1:8200>（`/stream` 与 `/capture`）
-   - 默认上报平台：`http://8.210.39.250`，可用环境变量 `SERVER_URL` 覆盖，例如：
+1. **Windows 双路视频启动顺序（真实 USB 摄像头占用 8200）**：
+   - 先启动真实 USB 摄像头服务（固定 `8200`，云端路径 `cam/cam1`；模拟器不会占用或结束该进程）；
+   - 双击 **`1-启动模拟器与本地视频.bat`**（已默认 `--no-video --video-hub`）：
+     - 控制面板：<http://127.0.0.1:8300>
+     - USB 直播（外部）：`http://127.0.0.1:8200/stream?c=1`（云端 `cam/cam1`）
+     - 指派画面（模拟器视频中枢）：`http://127.0.0.1:8210/stream?c=1`（云端 `cam/cam2`）
+   - 等价命令行（在 `simulator/` 目录；如需连接本地后端先 `set SERVER_URL=http://127.0.0.1:5001`）：
      ```powershell
-     set SERVER_URL=http://127.0.0.1:5001
+     python computer_simulator.py --url http://8.210.39.250 --no-video --video-hub
+     # 旧版单视频模式（不使用外部 USB、模拟器自己占 8200）：
+     python computer_simulator.py --url http://8.210.39.250 --video-port 8200
+     # 只上报数据、不启动任何视频服务：
+     python computer_simulator.py --url http://8.210.39.250 --no-video
      ```
+   - 默认上报平台：`http://8.210.39.250`，可用环境变量 `SERVER_URL` 覆盖。
    - 若服务端启用了设备接口鉴权（`DEVICE_API_TOKEN`，学校服务器部署默认启用），启动前设置同名环境变量 `DEVICE_API_TOKEN`，模拟器会自动附带 `Authorization: Bearer` 请求头；也可写入 `config.yaml` 的 `transport.token`。
-2. 需要云端大屏显示本地视频时，使用 edge-kit 直推方案（FRP 已废弃，不再需要隧道）：在 Ubuntu VM 上按 `deploy/edge-kit/video/video.env.example` 配置 `video.env`，运行 `deploy/edge-kit/video/push_camera.sh`，由 FFmpeg 拉取本机 `8200/stream` 并主动推送到云端 MediaMTX RTSP，再经 HLS 接入大屏（详见 `deploy/edge-kit/README.md` 与 `deploy/edge-kit/server/HLS_SCREEN.md`）。
+   - `--no-video --video-hub` 下不绑定 `8200`；若 `8200` 已被外部服务占用，模拟器不会报错退出，也不会尝试杀掉外部进程。`--video-hub-host` 默认 `0.0.0.0`，供同一热点内的 VM 拉取 `8210`。
+2. 需要云端大屏同时显示 USB 直播与指派画面时，在 Ubuntu VM 上按 `deploy/edge-kit/video/video.env.example` 配置 `video.env`，运行 `sudo ./systemd/install_services.sh "$(pwd)" edge` 一条命令安装两个推流服务：`microfarm-pushcamera.service`（`8200 -> cam/cam1`）与 `microfarm-pushcamera-hub.service`（`8210 -> cam/cam2`）；推流脚本带 20 秒无新帧/发送队列卡死看门狗（详见 `deploy/edge-kit/README.md`）。
 3. 接入真实 ESP32-S3 摄像头时，双击 **`3-启动真实摄像头中转.bat`**，输入摄像头 IP（默认 `192.168.43.10`），本机启动 `127.0.0.1:8100` 中转服务（仅本机调试或作为推流源，云端访问请走 edge-kit 主动推流/ESP32 定时直传）。
 
 ## 配置驱动与双角色
@@ -122,10 +131,11 @@ python computer_simulator.py --config config_mixed.yaml --scenario mixed_protoco
 - **顶部操作**：立即上报、默认变化函数、全部恢复自动、大屏视图、深色/浅色切换
 - **自检与状态栏**：服务器连接状态、最近上报时间、报文序号、模拟时长、上报周期
 - **演示场景**：正常 / 干旱告警 / 暴雨 / 高温；快捷键 `1~4` 切换场景、`空格` 暂停刷新、`R` 重置演示、`F` 全屏、`V` 大屏视图
-- **本地视频源**：
+- **本地视频源（双路）**：
+  - 面板明确区分 **USB 直播 8200（外部）** 与 **指派画面 8210（模拟器视频中枢）**；`--no-video --video-hub` 时上传/载入/指派 API 仍可用，业务画面走 8210，不碰外部 8200
   - 拖拽或选择视频文件上传，后台自动解码为时间轴 JPEG 数据包并循环播放，支持 `mp4 / avi / mov / mkv / webm / m4v / flv`
-  - 已上传视频列表，可指派到：全景 `8200`、A区种植区 `8201`、B区种植区 `8202`、温室育苗区 `8203`
-  - 分区指派会保存到本地 `zone_videos.json`，模拟器重启后自动恢复对应分区视频服务
+  - 已上传视频列表，可指派到：全景 / 指派画面（`8210`）、A区种植区 `8201`、B区种植区 `8202`、温室育苗区 `8203`（分区保留 `8201~8213` 语义）
+  - 分区指派会保存到本地 `zone_videos.json`，模拟器重启后自动恢复对应分区视频服务；`/api/video/zones` 返回 `hub_port=8210`、`hub_enabled`、`usb_port=8200`、`mode=hub|legacy`
 - **传感器**：按节点（N-01 / N-02 / N-03）分页、搜索；点击传感器可设为自动模型、固定值或自定义函数表达式（变量 `t` 为开始后的秒数）
 - **默认变化函数**：`def value(t, code)` 对所有未单独设置的传感器兜底，支持在面板中编辑/导入
 - **执行器**：自动（跟随平台“灌溉控制”下发的指令）/ 手动开 / 手动关
@@ -135,7 +145,8 @@ python computer_simulator.py --config config_mixed.yaml --scenario mixed_protoco
 ## 视频推流与云端观看（FRP 已废弃）
 
 - **FRP 已废弃**：仓库不再提供 frpc/frps 模板与隧道启动脚本，默认启动脚本不再调用 `frpc`/`frps`。
-- 当前视频链路：Windows 本地视频服务 `8200~8203`（MJPEG）→ Ubuntu VM `deploy/edge-kit/video/push_camera.sh`（FFmpeg 转 H.264）→ 云端 MediaMTX RTSP（`8554`）→ HLS（`8888` 或 nginx 同源 `/hls/`）。
+- 当前视频链路（双路）：Windows USB 直播 `8200`（外部，`cam/cam1`）与指派画面视频中枢 `8210`（本机，`cam/cam2`）→ Ubuntu VM 双 `deploy/edge-kit/video/push_camera.sh`（FFmpeg 转 H.264，20s 看门狗）→ 云端 MediaMTX RTSP（`8554`）→ LL-HLS（`8888` 或 nginx 同源 `/hls/`）；分区 `8201~8203` 保留。
+- LL-HLS：MediaMTX 模板 `hlsVariant: lowLatency`，大屏 hls.js 默认 `lowLatencyMode: true`、`liveSyncDurationCount: 1`；如本地/现场不稳定，云端可设 `SCREEN_HLS_LLHLS=0` 回退普通 HLS（延迟约 4~8 秒）。
 - 数据链路：模拟器/设备 → Ubuntu VM 边缘网关（`deploy/edge-kit/gateway`，HTTP 主动推送 + SQLite 离线队列）→ 云端。
 - 若仅需定时画面，可使用 ESP32 定时 JPEG 直传（`hardware/camera/upload_main.py`），不依赖本机中转或任何隧道。
 
@@ -144,6 +155,7 @@ python computer_simulator.py --config config_mixed.yaml --scenario mixed_protoco
 - **启动/联调异常**：先运行 `python simulator/preflight.py`，按失败项的“下一步”处理；Windows 上 RS485 会自动从 PTY 回退到内存串口，属正常降级
 - **面板打不开**：确认 `1-启动模拟器与本地视频.bat` 的黑窗口仍在运行；检查 8300 端口是否被占用
 - **视频解码失败**：确认已安装 `opencv-python-headless`，且上传的是支持的视频格式
-- **云端看不到画面**：先确认本机 `http://127.0.0.1:8200/health` 正常，再检查 VM 上 `deploy/edge-kit/video/push_camera.sh` 是否持续推流成功（MediaMTX 日志出现 `is publishing to path 'cam/cam1'`），以及大屏 HLS 地址/路径 `cam/cam1` 是否一致
-- **推流源未启动**：`push_camera.sh` 会按 `RECONNECT_DELAY` 自动重连；确认 `video.env` 中 `WIN_HOST`/`WIN_PORT` 或 `INPUT_URL` 指向当前 Windows 热点 IP 的 8200 服务
+- **云端看不到画面**：分别确认本机 `http://127.0.0.1:8200/health`（USB 直播）与 `http://127.0.0.1:8210/health`（指派画面）正常；再检查 VM 上两个 systemd 推流服务 `microfarm-pushcamera`（`cam/cam1`）与 `microfarm-pushcamera-hub`（`cam/cam2`）是否都在推流（MediaMTX 日志出现对应路径 `is publishing to path 'cam/cam1'/'cam/cam2'`），以及大屏 HLS 路径是否一致
+- **8200 被外部 USB 服务占用**：模拟器请用 `--no-video --video-hub` 启动，不要用旧单视频模式；模拟器不会抢占或重启外部 8200 服务，上传/指派画面在 8210 视频中枢
+- **推流源未启动/卡死**：`push_camera.sh` 会按 `RECONNECT_DELAY` 自动重连；20 秒无新帧或发送队列卡死会被看门狗终止并重启 FFmpeg（`WATCHDOG_TIMEOUT` 可调）；确认 `video.env` 中 `WIN_HOST` 及 `8200`/`HUB_WIN_PORT=8210` 指向当前 Windows 热点 IP
 - **传感器数值不更新**：检查面板状态栏是否显示“已暂停刷新”，按空格恢复

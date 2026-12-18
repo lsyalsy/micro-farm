@@ -45,7 +45,10 @@ from sim_physics import PhysicsModel
 from sim_scenarios import list_scenarios
 
 BASE_DIR = Path(__file__).resolve().parent
-ZONE_PORTS = {"a": 8201, "b": 8202, "c": 8203}
+USB_VIDEO_PORT = 8200          # USB 直播（外部服务），云端路径 cam/cam1
+VIDEO_HUB_PORT = 8210          # 指派/上传画面视频中枢，云端路径 cam/cam2
+VIDEO_HUB_HOST = "0.0.0.0"     # 供同一热点内的 VM 拉流
+ZONE_PORTS = {"a": 8201, "b": 8202, "c": 8203}  # 保留分区语义（8201~8213 区间）
 ZONE_LOCK = threading.Lock()
 ZONE_NAMES = {"a": "A区种植区", "b": "B区种植区", "c": "温室育苗区"}
 ZONE_FILE = os.path.join(str(BASE_DIR), "zone_videos.json")
@@ -318,6 +321,9 @@ class PanelHandler(BaseHTTPRequestHandler):
     state: SimState = None  # type: ignore
     video_manager: camera_service.VideoManager | None = None
     videos_dir: str = ""
+    video_hub_enabled: bool = False
+    video_port: int = USB_VIDEO_PORT
+    video_hub_port: int = VIDEO_HUB_PORT
     timeout = 60.0
 
     def log_message(self, fmt, *args):
@@ -422,8 +428,16 @@ class PanelHandler(BaseHTTPRequestHandler):
             self._json({"ok": True, "files": files})
             return
         if path == "/api/video/zones":
-            self._json({"ok": True, "zones": load_zone_map(), "ports": ZONE_PORTS,
-                        "names": ZONE_NAMES})
+            self._json({
+                "ok": True,
+                "zones": load_zone_map(),
+                "ports": ZONE_PORTS,
+                "names": ZONE_NAMES,
+                "usb_port": int(self.video_port),
+                "hub_port": int(self.video_hub_port),
+                "hub_enabled": bool(self.video_hub_enabled),
+                "mode": "hub" if self.video_hub_enabled else "legacy",
+            })
             return
         if path == "/api/video/frame":
             jpg = self.video_manager.snapshot() if self.video_manager else None
@@ -436,7 +450,7 @@ class PanelHandler(BaseHTTPRequestHandler):
 
     def _upload_video(self):
         if self.video_manager is None:
-            self._json({"ok": False, "message": "视频服务未启动（请勿使用 --no-video）"}, 400)
+            self._json({"ok": False, "message": "视频服务未启动（请加 --video-hub 启用 8210 视频中枢，或去掉 --no-video）"}, 400)
             return
         qs = parse_qs(urlparse(self.path).query)
         raw_name = (qs.get("name") or ["video.mp4"])[0]
@@ -511,7 +525,7 @@ class PanelHandler(BaseHTTPRequestHandler):
             name = os.path.basename(str(body.get("name") or "").replace("\\", "/"))
             fp = os.path.join(self.videos_dir, name)
             if self.video_manager is None:
-                self._json({"ok": False, "message": "视频服务未启动"}, 400)
+                self._json({"ok": False, "message": "视频服务未启动（请加 --video-hub 启用 8210 视频中枢）"}, 400)
                 return
             if not name or name in (".", "..") or not os.path.exists(fp):
                 self._json({"ok": False, "message": "找不到视频文件"}, 404)
@@ -529,10 +543,14 @@ class PanelHandler(BaseHTTPRequestHandler):
                 return
             if zone == "main":
                 if self.video_manager is None:
-                    self._json({"ok": False, "message": "视频服务未启动"}, 400)
+                    self._json({"ok": False, "message": "视频服务未启动（请加 --video-hub 启用 8210 视频中枢）"}, 400)
                     return
                 ok, msg = self.video_manager.load(fp, name, os.path.getsize(fp))
-                self._json({"ok": ok, "message": "全景：已载入" if ok else msg,
+                if self.video_hub_enabled:
+                    target = f"全景（视频中枢 {self.video_hub_port}）"
+                else:
+                    target = f"全景（{self.video_port}）"
+                self._json({"ok": ok, "message": f"{target}：已载入 {name}" if ok else msg,
                             "data": self.video_manager.state()}, 200 if ok else 400)
                 return
             if zone not in ZONE_PORTS:
@@ -645,9 +663,15 @@ class PanelHandler(BaseHTTPRequestHandler):
 
 def start_panel(state: SimState, port: int,
                 video_manager: camera_service.VideoManager | None = None,
-                videos_dir: str = "") -> ThreadingHTTPServer:
+                videos_dir: str = "", *,
+                video_hub_enabled: bool = False,
+                video_port: int = USB_VIDEO_PORT,
+                video_hub_port: int = VIDEO_HUB_PORT) -> ThreadingHTTPServer:
     handler = type("BoundPanelHandler", (PanelHandler,), {
         "state": state, "video_manager": video_manager, "videos_dir": videos_dir,
+        "video_hub_enabled": bool(video_hub_enabled),
+        "video_port": int(video_port),
+        "video_hub_port": int(video_hub_port),
     })
     server = ThreadingHTTPServer(("127.0.0.1", port), handler)
     server.daemon_threads = True
@@ -657,21 +681,33 @@ def start_panel(state: SimState, port: int,
     return server
 
 
-def start_video_server(manager: camera_service.VideoManager | None, port: int) -> ThreadingHTTPServer | None:
+def start_video_server(manager: camera_service.VideoManager | None, port: int,
+                       host: str = "127.0.0.1", *,
+                       label: str = "本地视频服务",
+                       port_flag: str = "--video-port",
+                       thread_name: str = "sim-video") -> ThreadingHTTPServer | None:
     if manager is None:
         return None
     try:
         handler = camera_service.make_video_handler(manager)
         camera_service.start_pause_watcher(manager)
-        server = ThreadingHTTPServer(("127.0.0.1", port), handler)
+        server = ThreadingHTTPServer((host, port), handler)
         server.daemon_threads = True
-        thread = threading.Thread(target=server.serve_forever, name="sim-video", daemon=True)
+        thread = threading.Thread(target=server.serve_forever, name=thread_name, daemon=True)
         thread.start()
         return server
     except OSError as exc:
-        print(f"[警告] 本地视频服务端口 {port} 启动失败：{exc}")
-        print(f"[提示] 可用 --video-port 指定其他端口，或先运行 python simulator/preflight.py 检查端口占用")
+        print(f"[警告] {label}端口 {port} 启动失败：{exc}")
+        print(f"[提示] 可用 {port_flag} 指定其他端口，或先运行 python simulator/preflight.py 检查端口占用")
         return None
+
+
+def start_video_hub(manager: camera_service.VideoManager | None, port: int = VIDEO_HUB_PORT,
+                    host: str = VIDEO_HUB_HOST) -> ThreadingHTTPServer | None:
+    """视频中枢（指派/上传画面）：默认 8210，不触碰 USB 直播 8200。"""
+    return start_video_server(
+        manager, port, host=host,
+        label="视频中枢（指派画面）", port_flag="--video-hub-port", thread_name="sim-video-hub")
 
 
 def backfill(state: SimState, minutes: int) -> None:
@@ -715,11 +751,24 @@ def run(args) -> None:
     panel_server = None
     video_server = None
     video_manager = None
-    if not args.once and not args.no_video:
+    hub_mode = bool(getattr(args, "video_hub", False))
+    hub_port = int(getattr(args, "video_hub_port", VIDEO_HUB_PORT) or VIDEO_HUB_PORT)
+    hub_host = str(getattr(args, "video_hub_host", VIDEO_HUB_HOST) or VIDEO_HUB_HOST)
+    need_video_manager = (not args.once) and (hub_mode or not args.no_video)
+    if need_video_manager:
         video_manager = camera_service.VideoManager(fps=args.video_fps, width=args.video_width)
-        video_server = start_video_server(video_manager, args.video_port)
-        if video_server:
-            print(f"[视频] 本地视频摄像头服务：http://127.0.0.1:{args.video_port}/stream（供本机调试或 VM 边缘推流拉取）")
+        if hub_mode:
+            # 双路视频：USB 直播固定由外部服务占 8200（不绑定、不探测、不杀进程），
+            # 模拟器只在 8210 启动视频中枢，用于上传/载入/指派画面。
+            video_server = start_video_hub(video_manager, hub_port, host=hub_host)
+            if video_server:
+                print(f"[视频] 视频中枢（指派画面）：http://{hub_host}:{hub_port}/stream?c=1"
+                      f"（USB 直播 8200 由外部服务提供，模拟器不占用）")
+        else:
+            video_server = start_video_server(video_manager, args.video_port)
+            if video_server:
+                print(f"[视频] 本地视频摄像头服务：http://127.0.0.1:{args.video_port}/stream"
+                      f"（供本机调试或 VM 边缘推流拉取）")
         latest = camera_service.find_latest_video(args.videos_dir)
         if latest:
             ok, msg = video_manager.load(latest, os.path.basename(latest), os.path.getsize(latest))
@@ -729,8 +778,14 @@ def run(args) -> None:
         restore_zone_services(args.videos_dir)
     if not args.once and not args.no_panel:
         try:
-            panel_server = start_panel(state, args.panel_port, video_manager, args.videos_dir)
+            panel_server = start_panel(
+                state, args.panel_port, video_manager, args.videos_dir,
+                video_hub_enabled=hub_mode, video_port=args.video_port,
+                video_hub_port=hub_port)
             print(f"[面板] 本地操作页面：http://127.0.0.1:{args.panel_port}")
+            if hub_mode:
+                print(f"[面板] 视频中枢模式：USB 直播 {args.video_port}（外部） / "
+                      f"指派画面 {hub_port}（模拟器视频中枢）")
         except OSError as exc:
             print(f"[警告] 面板端口 {args.panel_port} 启动失败：{exc}")
             print(f"[提示] 可改用其他端口启动，例如 --panel-port {args.panel_port + 1}；"
@@ -790,11 +845,19 @@ def main() -> None:
     parser.add_argument("--once", action="store_true", help="只发一轮心跳+遥测后退出（联调用）")
     parser.add_argument("--panel-port", type=int, default=8300, help="本地控制面板端口")
     parser.add_argument("--no-panel", action="store_true", help="不启动本地控制面板")
-    parser.add_argument("--video-port", type=int, default=8200, help="本地视频摄像头服务端口")
+    parser.add_argument("--video-port", type=int, default=USB_VIDEO_PORT,
+                        help="USB 直播/旧版本地视频服务端口（默认 8200，云端 cam/cam1）")
+    parser.add_argument("--video-hub", action="store_true",
+                        help="启用 8210 视频中枢（上传/指派画面，云端 cam/cam2）；不占用 8200，可配合 --no-video")
+    parser.add_argument("--video-hub-port", type=int, default=VIDEO_HUB_PORT,
+                        help="视频中枢端口（默认 8210）")
+    parser.add_argument("--video-hub-host", default=VIDEO_HUB_HOST,
+                        help="视频中枢监听地址（默认 0.0.0.0，供同一热点 VM 拉流）")
     parser.add_argument("--video-fps", type=float, default=5.0, help="视频解码输出帧率")
     parser.add_argument("--video-width", type=int, default=640, help="视频处理宽度")
     parser.add_argument("--videos-dir", default=str(BASE_DIR / "videos"), help="本地视频目录（拖拽上传保存位置）")
-    parser.add_argument("--no-video", action="store_true", help="不启动本地视频摄像头服务")
+    parser.add_argument("--no-video", action="store_true",
+                        help="不启动 8200 视频服务；与 --video-hub 同用时仍启用 8210 指派画面中枢")
     parser.add_argument("--self-test", action="store_true",
                         help="运行本地一键自检（等价于 python simulator/preflight.py）")
     args = parser.parse_args()

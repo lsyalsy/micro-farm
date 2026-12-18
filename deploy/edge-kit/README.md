@@ -3,7 +3,7 @@
 用于演示的可运行实现，**不改动 micro-farm 仓库任何业务代码**，**FRP 已废弃、不使用任何内网穿透隧道**，Ubuntu VM 只做主动出站连接；Windows 与 VM 连同一个手机热点，IP 变化时可快速调整。
 
 - 数据链路：`computer_simulator.py`（Windows，心跳 + 批量遥测）→ VM 边缘网关 `:8080`（先写 SQLite 队列再转发）→ 香港服务器 `http://8.210.39.250`
-- 视频链路：Windows 摄像头服务 `:8200/stream`（MJPEG）→ VM 上 FFmpeg 拉流转 H.264 640×480 / 约 8 fps / 低码率 → 凭据推流 RTSP 到香港服务器 MediaMTX `:8554`（账号 `edge-publisher`，路径 `cam/cam1`）→ HLS `:8888` 供大屏/播放器观看
+- 视频链路（v1.1.0 双路）：USB 直播 `:8200/stream` → VM FFmpeg → 云端 `cam/cam1`；模拟器视频中枢 `:8210/stream`（上传/指派画面）→ VM FFmpeg → 云端 `cam/cam2`；两路均为 H.264 640×480 / 约 8 fps / 低码率，推流 RTSP 到香港服务器 MediaMTX `:8554`（账号 `edge-publisher`）→ LL-HLS `:8888` 供大屏/播放器观看；分区 `8201~8203` 保留
 
 > **当前服务器侧前提（已由管理员配置，本套件不再改动服务器配置）**：香港服务器 MediaMTX 已启用鉴权，推流账号 `edge-publisher`，路径规则 `cam/<摄像头名称>`（默认 `cam/cam1`），公网 8554 已通，凭据文件位于服务器 `/etc/mediamtx/credentials.env`。本套件只在 VM 本地 `video/video.env` 填写凭据，不修改服务器 `mediamtx.yml`/systemd，也不收紧安全组。
 
@@ -12,14 +12,17 @@
 │                                                                          │
 │  Windows 10/11（运行现有 simulator/computer_simulator.py）                  │
 │    ├─ 本地面板       http://127.0.0.1:8300                                │
-│    ├─ 摄像头 MJPEG   http://0.0.0.0:8200/stream?c=1（由面板上传视频解码）    │
+│    ├─ USB 直播 MJPEG http://0.0.0.0:8200/stream?c=1（外部 USB 服务，不抢占） │
+│    ├─ 指派画面 8210  http://0.0.0.0:8210/stream?c=1（--no-video --video-hub）│
 │    └─ 节点模拟上报 ──HTTP(局域网)──► VM:8080                               │
 │                                                                          │
 │  Ubuntu VM（边缘网关，仅主动出站，无需任何公网入站映射）                       │
 │    ├─ gateway/gateway.py  :8080  SQLite 外发队列 / 幂等 / 退避 / 按序补传    │
 │    │      └─ 出站 HTTP(S) ──► http://8.210.39.250（心跳、遥测、指令透传）     │
-│    └─ video/push_camera.sh  FFmpeg 拉 Windows:8200 MJPEG                     │
-│           └─ 转 H.264 640x480@8fps ──出站 RTSP/TCP(鉴权)──► 8.210.39.250:8554/cam/cam1 │
+│    ├─ video/push_camera.sh  (microfarm-pushcamera.service)  8200 -> cam/cam1 │
+│    │      └─ 转 H.264 640x480@8fps ──出站 RTSP/TCP(鉴权)──► 8.210.39.250:8554/cam/cam1 │
+│    └─ video/push_camera.sh  (microfarm-pushcamera-hub.service) 8210 -> cam/cam2 │
+│           └─ 转 H.264 640x480@8fps ──出站 RTSP/TCP(鉴权)──► 8.210.39.250:8554/cam/cam2 │
 │                                                                          │
 └──────────────────────────────────────────────────────────────────────────┘
                                    │
@@ -49,8 +52,9 @@ edge-kit/
 │   └── .gitignore                # 忽略本地 video.env（内含凭据，禁止提交）
 ├── systemd/
 │   ├── microfarm-gateway.service      # 边缘网关 systemd 单元模板
-│   ├── microfarm-pushcamera.service   # 摄像头推流 systemd 单元模板（EnvironmentFile 读 video.env）
-│   ├── install_services.sh            # 渲染占位符、设置权限、enable --now
+│   ├── microfarm-pushcamera.service   # USB 直播推流 8200 -> cam/cam1（EnvironmentFile 读 video.env）
+│   ├── microfarm-pushcamera-hub.service # 指派画面推流 8210 -> cam/cam2（PUSH_ROLE=hub）
+│   ├── install_services.sh            # 渲染占位符、设置权限、一条命令 enable --now 三个服务
 │   └── uninstall_services.sh          # 停用、移除 unit（--purge 可清理数据）
 ├── server/
 │   ├── install_mediamtx.sh       # 全新服务器安装模板（现网已部署并启用鉴权，请勿在现网重跑覆盖配置）
@@ -74,8 +78,9 @@ edge-kit/
 | 所在机器 | 端口 | 协议 | 用途 | 访问方向 / 放行要求 |
 |---|---|---|---|---|
 | Windows | 8300 | TCP | 现有模拟器本地控制面板 | 仅 Windows 本机 `127.0.0.1` |
-| Windows | 8200 | TCP | 现有摄像头服务 MJPEG `/stream`、`/capture`、`/health` | 允许热点网段访问（VM 拉流） |
-| Windows | 8201–8203 | TCP | 模拟器可选分区摄像头服务 | 演示只需 8200，可不开 |
+| Windows | 8200 | TCP | USB 直播摄像头服务 MJPEG `/stream`、`/capture`、`/health`（外部服务，云端 `cam/cam1`） | 允许热点网段访问（VM 拉流）；模拟器 `--video-hub` 不占用/不重启 |
+| Windows | 8210 | TCP | 模拟器视频中枢：上传/指派/全景画面 MJPEG（云端 `cam/cam2`，`--no-video --video-hub`） | 允许热点网段访问（VM 拉流） |
+| Windows | 8201–8213 | TCP | 模拟器可选分区摄像头服务（现有 `8201~8203` 保留） | 演示只需 8200/8210，可不开 |
 | Ubuntu VM | 8080 | TCP | 边缘网关设备入站（与云端同路径） | 允许热点网段（Windows 上报）；**不要对公网开放** |
 | Ubuntu VM | 任意临时 | TCP | VM → 香港 80/443（网关转发）、VM → 香港 8554（RTSP 推流） | 仅出站，热点 NAT 无需映射 |
 | 香港服务器 | 80 | TCP | 现有 nginx/Flask 平台与大屏 | 已开放 |
@@ -120,17 +125,21 @@ edge-kit/
 | `GOP` | `16` | 8fps 下约 2 秒一个关键帧，利于 HLS 切片与快速起播 |
 | `PRESET` | `veryfast` | VM CPU 占用低 |
 | `RECONNECT_DELAY` | `3` | FFmpeg 退出后重连等待秒数（首次拉不到流也按此重试） |
+| `PUSH_ROLE` | `usb` | 推流角色：`usb` = 8200→`cam/cam1`；`hub` = 8210→`cam/cam2`（hub 单元自动注入） |
+| `HUB_WIN_PORT` / `HUB_STREAM_PATH` | `8210` / `cam/cam2` | hub 角色的 Windows 端口与流路径（`PUSH_ROLE=hub` 时不继承 USB 的 `WIN_PORT`/`STREAM_PATH`/`INPUT_URL`/`RTSP_URL`） |
+| `HUB_INPUT_URL` / `HUB_RTSP_URL` | 可选 | hub 角色独立整体覆盖输入/推流地址（含凭据时需自行 URL 编码） |
+| `WATCHDOG_TIMEOUT` / `WATCHDOG_POLL` | `20` / `1` | 看门狗：超过 20 秒没有新帧或发送队列卡死（`-progress` 帧时间/进度停止）则终止并重启 FFmpeg |
 
-- **默认最终推流地址**：`rtsp://edge-publisher:<PUBLISH_PASS>@8.210.39.250:8554/cam/cam1`（由脚本用 `PUBLISH_USER`/`PUBLISH_PASS`/`STREAM_PATH`/`RTSP_BASE_URL` 拼接，密码中的 `@ # & = !` 等字符自动 URL 编码，FFmpeg 会自动解码）。
-- **凭据安全**：服务器侧凭据只存在于香港服务器 `/etc/mediamtx/credentials.env` 与 VM 本地 `video/video.env`（已由 `video/.gitignore` 忽略）；脚本日志只打印脱敏地址 `rtsp://***@8.210.39.250:8554/cam/cam1`，不会输出明文密码。`PUBLISH_USER` 已设而 `PUBLISH_PASS` 为空时脚本直接报错退出。
-- 输入使用 `-f mpjpeg` 解析 MJPEG multipart，`-use_wallclock_as_timestamps 1` 按到达时间打时间戳；输入不可达、断流、推流失败导致 FFmpeg 退出时，脚本循环自动重启；`RECONNECT_DELAY` 秒后再次尝试。`Ctrl-C`/SIGTERM 会先清理 FFmpeg 子进程。
+- **默认最终推流地址**：USB 角色 `rtsp://edge-publisher:<PUBLISH_PASS>@8.210.39.250:8554/cam/cam1`；hub 角色 `.../cam/cam2`（由脚本用 `PUBLISH_USER`/`PUBLISH_PASS`/`STREAM_PATH`/`RTSP_BASE_URL` 拼接，密码中的 `@ # & = !` 等字符自动 URL 编码，FFmpeg 会自动解码）。
+- **凭据安全**：服务器侧凭据只存在于香港服务器 `/etc/mediamtx/credentials.env` 与 VM 本地 `video/video.env`（已由 `video/.gitignore` 忽略）；脚本日志与 FFmpeg 输出统一脱敏为 `rtsp://***@...`，不会输出明文密码。`PUBLISH_USER` 已设而 `PUBLISH_PASS` 为空时脚本直接报错退出。
+- 输入使用 `-f mpjpeg` 解析 MJPEG multipart，`-use_wallclock_as_timestamps 1` 按到达时间打时间戳；输入不可达、断流、推流失败导致 FFmpeg 退出时，脚本循环自动重启；`RECONNECT_DELAY` 秒后再次尝试。`-progress pipe:1` 供看门狗判断帧/进度是否推进；`Ctrl-C`/SIGTERM 会先清理 FFmpeg 子进程。
 - Windows 端 `camera_service` 默认解码帧率是 5 fps；要得到真正的 8 fps，启动模拟器时追加 `--video-fps 8`（见启动顺序）。即使源为 5 fps，输出仍按 8 fps 封装（重复帧），大屏和带宽表现一致。
 
 ---
 
 ## Ubuntu VM systemd 托管（可选，推荐演示时使用）
 
-`systemd/` 提供 `microfarm-gateway.service` 与 `microfarm-pushcamera.service` 模板：绝对路径、普通用户运行、`After=network-online.target`、`Restart=on-failure`、`RestartSec=3`，推流服务通过 `EnvironmentFile` 读取 `video/video.env`。
+`systemd/` 提供 `microfarm-gateway.service`、`microfarm-pushcamera.service`（USB 8200→`cam/cam1`）与 `microfarm-pushcamera-hub.service`（指派画面 8210→`cam/cam2`，`PUSH_ROLE=hub`）模板：绝对路径、普通用户运行、`After=network-online.target`、`Restart=on-failure`、`RestartSec=3`，推流服务通过 `EnvironmentFile` 读取同一个 `video/video.env`（hub 使用 `HUB_*` 参数，不覆盖 USB 配置）。
 
 ### 安装与启用
 
@@ -146,21 +155,32 @@ sudo ./systemd/install_services.sh "$(pwd)" edge
 
 1. 若 `video/video.env` 不存在，从 `video/video.env.example` 复制一份；无论是否新建都执行 `chmod 600 video/video.env`（并归属运行用户）；
 2. 将 unit 模板中的 `@KIT_DIR@`、`@RUN_USER@`、`@RUN_GROUP@`、`@PYTHON_BIN@` 替换为绝对路径/用户；
-3. 写入 `/etc/systemd/system/`，执行 `systemctl daemon-reload` 与 `systemctl enable --now microfarm-gateway.service microfarm-pushcamera.service`。
+3. 写入 `/etc/systemd/system/`，执行 `systemctl daemon-reload` 与 `systemctl enable --now microfarm-gateway.service microfarm-pushcamera.service microfarm-pushcamera-hub.service`（**一条命令同时安装两个推流服务**）。
 
-> 首次安装后请编辑 `video/video.env` 填入 `WIN_HOST` 与 `PUBLISH_PASS`（来自服务器 `/etc/mediamtx/credentials.env`），随后 `sudo systemctl restart microfarm-pushcamera`。凭证仍只保存在 VM 本地，文件权限 600。
+> 首次安装后请编辑 `video/video.env` 填入 `WIN_HOST` 与 `PUBLISH_PASS`（来自服务器 `/etc/mediamtx/credentials.env`）；`HUB_WIN_PORT=8210`、`HUB_STREAM_PATH=cam/cam2` 默认即可。随后 `sudo systemctl restart microfarm-pushcamera microfarm-pushcamera-hub`。凭证仍只保存在 VM 本地，文件权限 600。
 
 ### 启停、状态与日志
 
 ```bash
-systemctl status microfarm-gateway microfarm-pushcamera
-sudo systemctl restart microfarm-gateway microfarm-pushcamera
-sudo systemctl stop microfarm-gateway microfarm-pushcamera
-sudo systemctl start microfarm-gateway microfarm-pushcamera
+systemctl status microfarm-gateway microfarm-pushcamera microfarm-pushcamera-hub
+sudo systemctl restart microfarm-gateway microfarm-pushcamera microfarm-pushcamera-hub
+sudo systemctl stop microfarm-gateway microfarm-pushcamera microfarm-pushcamera-hub
+sudo systemctl start microfarm-gateway microfarm-pushcamera microfarm-pushcamera-hub
 
 journalctl -u microfarm-gateway -f -n 100
 journalctl -u microfarm-pushcamera -f -n 100
-journalctl -u microfarm-gateway -u microfarm-pushcamera --since "10 minutes ago"
+journalctl -u microfarm-pushcamera-hub -f -n 100
+journalctl -u microfarm-gateway -u microfarm-pushcamera -u microfarm-pushcamera-hub --since "10 minutes ago"
+```
+
+### VM 更新代码后（v1.1.0 双路升级）
+
+```bash
+cd ~/edge-kit
+# 用新版本 edge-kit 覆盖本目录（保留 video/video.env 凭据文件），然后：
+sudo ./systemd/install_services.sh "$(pwd)" edge
+sudo systemctl restart microfarm-gateway microfarm-pushcamera microfarm-pushcamera-hub
+systemctl status microfarm-gateway microfarm-pushcamera microfarm-pushcamera-hub --no-pager
 ```
 
 ### 手机热点晚就绪 / 网络切换处理
@@ -180,11 +200,12 @@ sudo systemctl restart microfarm-gateway microfarm-pushcamera
 调试阶段/排错时不需要卸载 systemd 服务，先停掉托管进程再前台手动运行即可：
 
 ```bash
-sudo systemctl stop microfarm-gateway microfarm-pushcamera
+sudo systemctl stop microfarm-gateway microfarm-pushcamera microfarm-pushcamera-hub
 ~/edge-kit/gateway/run_gateway.sh                 # 前台观察网关日志
-~/edge-kit/video/push_camera.sh                   # 前台观察 FFmpeg 重连日志
+~/edge-kit/video/push_camera.sh                   # 前台观察 USB 推流（8200 -> cam/cam1）
+PUSH_ROLE=hub ~/edge-kit/video/push_camera.sh     # 前台观察指派画面推流（8210 -> cam/cam2）
 # 调试结束后恢复 systemd 托管：
-sudo systemctl start microfarm-gateway microfarm-pushcamera
+sudo systemctl start microfarm-gateway microfarm-pushcamera microfarm-pushcamera-hub
 ```
 
 ### 卸载
@@ -262,39 +283,43 @@ curl -s http://127.0.0.1:8080/health
 
 ```powershell
 cd D:\path\to\micro-farm\simulator
-# 方式 A：直接用现有 bat，通过环境变量把 SERVER_URL 指到 VM 网关
+# 方式 A：直接用现有 bat（已默认 --no-video --video-hub 双路视频），把 SERVER_URL 指到 VM 网关
 set SERVER_URL=http://<VM_IP>:8080
 1-启动模拟器与本地视频.bat --video-fps 8 --no-backfill
 
 # 方式 B：直接运行 Python（等价）
-python computer_simulator.py --url http://<VM_IP>:8080 --video-fps 8 --no-backfill
+python computer_simulator.py --url http://<VM_IP>:8080 --no-video --video-hub --video-fps 8 --no-backfill
 ```
 
-- 面板：`http://127.0.0.1:8300`；摄像头服务：`http://127.0.0.1:8200/stream`、`/capture`、`/health`。
-- 首次演示前在面板上传/选择一个 mp4 视频，等待解码完成（状态 ready），确认 `http://127.0.0.1:8200/capture` 能返回 JPEG。
+- 面板：`http://127.0.0.1:8300`；USB 直播（外部服务）：`http://127.0.0.1:8200/stream`；指派画面视频中枢：`http://127.0.0.1:8210/stream`、`/capture`、`/health`。
+- **真实 USB 摄像头占用 8200 时**：保持外部服务运行；模拟器使用 `--no-video --video-hub` 不绑定 8200、不杀外部进程，面板上传/指派/全景均可用并输出到 8210。
+- 首次演示前在面板上传/选择一个 mp4 视频，等待解码完成（状态 ready），确认 `http://127.0.0.1:8210/capture` 能返回 JPEG；USB 直播画面由外部 8200 服务提供，确认 `http://127.0.0.1:8200/capture` 正常。
 - FRP 隧道脚本已从仓库删除，无需再启动任何隧道；指令轮询/回执和摄像头列表由边缘网关直通到云端。
 - 如 Windows 防火墙弹窗，允许 Python 在**专用/热点网络**入站（供 VM 拉 8200、访问 8080 出站）。
 
 观察 Windows 侧：模拟器黑窗口出现 `[上报] seq=...` 说明网关已受理；浏览器打开 `http://<VM_IP>:8080/` 状态页应看到 `delivered` 增长。
 
-### 第 4 步 Ubuntu VM：启动摄像头推流
+### 第 4 步 Ubuntu VM：启动双路摄像头推流
 
 ```bash
-cd ~/edge-kit/video
-cp video.env.example video.env
-chmod 600 video.env   # 内含推流密码，仅 VM 本地可读；video/.gitignore 已忽略 video.env
-nano video.env
-# 必改：
+cd ~/edge-kit/systemd
+sudo ./install_services.sh "$(dirname "$PWD")" "$USER"   # 一条命令安装并启动网关 + 两个推流服务
+# 首次安装后编辑 ~/edge-kit/video/video.env：
 #   WIN_HOST=<Windows 热点 IP（ipconfig 查到的 IPv4）>
 #   PUBLISH_USER=edge-publisher
 #   PUBLISH_PASS=<从服务器 /etc/mediamtx/credentials.env 获取的密码>
-# 默认即可（按需调整）：
-#   STREAM_PATH=cam/cam1
-#   RTSP_BASE_URL=rtsp://8.210.39.250:8554
-# 也可直接整体覆盖（优先级最高，含凭据时需自行 URL 编码）：
-#   RTSP_URL=rtsp://edge-publisher:<URL编码密码>@8.210.39.250:8554/cam/cam1
-./push_camera.sh
-# 后台运行：nohup ./push_camera.sh > push.log 2>&1 &
+#   默认即可：STREAM_PATH=cam/cam1、HUB_WIN_PORT=8210、HUB_STREAM_PATH=cam/cam2、RTSP_BASE_URL=rtsp://8.210.39.250:8554
+sudo systemctl restart microfarm-pushcamera microfarm-pushcamera-hub
+```
+
+仅手工前台试跑时：
+
+```bash
+cd ~/edge-kit/video
+cp video.env.example video.env && chmod 600 video.env
+nano video.env
+./push_camera.sh                                # USB 直播 8200 -> cam/cam1
+PUSH_ROLE=hub ./push_camera.sh                  # 指派画面 8210 -> cam/cam2
 ```
 
 （只有在交互式 shell 临时试跑时才用环境变量传密码，例如 `PUBLISH_USER=edge-publisher PUBLISH_PASS='...' ./push_camera.sh`；不要把真实密码写进命令行历史、脚本、仓库或文档。）
@@ -302,12 +327,15 @@ nano video.env
 期望日志（密码已自动脱敏为 `***`）：
 
 ```text
-[video] 启动：输入=http://192.168.43.105:8200/stream?c=1
-[video] 输出=rtsp://***@8.210.39.250:8554/cam/cam1 640x480 8fps 350k H.264/veryfast，断流 3s 后重连
+[video] 启动（角色=usb）：输入=http://192.168.43.105:8200/stream?c=1
+[video] 输出=rtsp://***@8.210.39.250:8554/cam/cam1 640x480 8fps 350k H.264/veryfast，断流 3s 后重连，看门狗 20s
+[video] 启动（角色=hub）：输入=http://192.168.43.105:8210/stream?c=1
+[video] 输出=rtsp://***@8.210.39.250:8554/cam/cam2 640x480 8fps 350k H.264/veryfast，断流 3s 后重连，看门狗 20s
 ```
 
-- 若日志出现 `Connection refused`（拉不到 Windows 8200），脚本会每 3 秒自动重试；核对 `WIN_HOST` 与 Windows 8200 是否就绪后会自动接上。
-- 若日志出现 `method ANNOUNCE failed: 401 Unauthorized`，说明推流凭据或路径不对：核对 `PUBLISH_PASS` 是否与服务器 `/etc/mediamtx/credentials.env` 一致、`STREAM_PATH` 是否符合 `cam/<摄像头名称>`（默认 `cam/cam1`），详见排错 B3。
+- 若日志出现 `Connection refused`（拉不到 Windows 8200/8210），脚本会每 3 秒自动重试；核对 `WIN_HOST` 与 Windows 对应端口是否就绪后会自动接上。
+- 看门狗：20 秒没有新帧或 `-progress` 进度停滞时记录“看门狗触发”，杀掉并重启 FFmpeg（`WATCHDOG_TIMEOUT` 可调）。
+- 若日志出现 `method ANNOUNCE failed: 401 Unauthorized`，说明推流凭据或路径不对：核对 `PUBLISH_PASS` 是否与服务器 `/etc/mediamtx/credentials.env` 一致、`STREAM_PATH`/`HUB_STREAM_PATH` 是否符合 `cam/<摄像头名称>`（默认 `cam/cam1`、`cam/cam2`），详见排错 B3。
 
 ### 第 5 步 验证三端与大屏/HLS
 
@@ -354,20 +382,28 @@ ffprobe -v error -rtsp_transport tcp -select_streams v:0 \
 ### 3) HLS（8888）
 
 ```bash
-# HLS 观看只读公开（无需推流凭据）；路径与 STREAM_PATH 对应，默认 cam/cam1
+# HLS 观看只读公开（无需推流凭据）；双路默认 cam/cam1（USB）与 cam/cam2（指派画面）
 # 注意 MediaMTX v1.22 首次请求会 302 到 ?cookieCheck=1（防爬检查），curl 必须加 -L
 curl -sSL -m 8 http://8.210.39.250:8888/cam/cam1/index.m3u8 | head -12
+curl -sSL -m 8 http://8.210.39.250:8888/cam/cam2/index.m3u8 | head -12
 # 期望看到 #EXTM3U、#EXT-X-STREAM-INF ... RESOLUTION=640x480,FRAME-RATE=8.000、main_stream.m3u8?session=...
 
 # 用 ffprobe 验证 HLS 可解：
 ffprobe -v error -show_entries stream=codec_name,width,height -of default=nw=1 \
   http://8.210.39.250:8888/cam/cam1/index.m3u8
+ffprobe -v error -show_entries stream=codec_name,width,height -of default=nw=1 \
+  http://8.210.39.250:8888/cam/cam2/index.m3u8
+
+# LL-HLS（服务端 hlsVariant: lowLatency 时）播放列表会包含 #EXT-X-PART / #EXT-X-PRELOAD-HINT
+curl -sSL -m 8 http://8.210.39.250:8888/cam/cam1/index.m3u8 | grep -E 'EXT-X-PART|PRELOAD|STREAM-INF' | head
 ```
+
+- **LL-HLS 说明**：仓库 `server/mediamtx.yml` 模板已改 `hlsVariant: lowLatency`（LL-HLS，要求 `hlsSegmentCount >= 7`），大屏 hls.js 默认 `lowLatencyMode: true`、`liveSyncDurationCount: 1`，目标 1~3 秒；本地沙箱（MediaMTX v1.22.1 lowLatency + Chrome 157 无头 + 640×480@8fps，loopback）实测端到端延迟约 2.22~2.32 秒（中位 2.27 秒）。**本次未修改现网服务器 MediaMTX/nginx**，需管理员自行按模板启用；若现场网络/浏览器不稳定，可将服务端回退 `hlsVariant: mpegts` 并设置云端环境变量 `SCREEN_HLS_LLHLS=0`（前端回退普通 HLS，延迟约 4~8 秒）。
 
 播放验证：
 - 浏览器打开 `http://8.210.39.250:8888/cam/cam1/`（MediaMTX 自带播放器）；或
 - 把 `server/hls-player.html` 与 `server/vendor/hls.min.js` 一起放到任意静态目录并打开（默认即拉 `http://8.210.39.250:8888/cam/cam1/index.m3u8`，也可带 `?src=` 覆盖），看到「播放中 · 640×480」；或
-- 把 HLS 接入现有大屏，见 [`server/HLS_SCREEN.md`](server/HLS_SCREEN.md)（含 nginx 反代与 `hls.min.js` 本地化步骤；若 `STREAM_PATH` 改为 `cam/cam2`，HLS 地址相应为 `/cam/cam2/index.m3u8`）。
+- 大屏 `/` 已内置 USB/指派两张 HLS 卡片（默认 `USB:cam/cam1`、`指派:cam/cam2`，各卡片独立断流占位/重连；单路配置保持单卡片兼容），实现细节与 nginx 同源反代见 [`server/HLS_SCREEN.md`](server/HLS_SCREEN.md)。
 
 ### 4) 边缘网关（数据链路）
 
@@ -423,7 +459,7 @@ curl -s http://127.0.0.1:8080/health | python3 -m json.tool
 | 网关重启持久化 | 有积压时终止并重启网关，再恢复云端 | ✅ 重启后 pending 仍为 2，按序补传；统计保留 |
 | 配置解析 | 无 PyYAML 内置解析器 vs PyYAML 6.0.3 | ✅ 两种解析结果完全一致 |
 | 推流鉴权 + 地址拼接/脱敏 + 路径规则 | 本地 MediaMTX 加载 `tests/mediamtx.auth.test.yml`（测试账号 `edge-publisher` + 虚构含特殊字符密码 `Test-Pass@#&=!2026`，路径规则 `cam/<名称>`）；`push_camera.sh` 仅用 `PUBLISH_USER/PUBLISH_PASS/STREAM_PATH/RTSP_BASE_URL` | ✅ 脚本自动拼成 `rtsp://...@127.0.0.1:8554/cam/cam1` 并把 `@#&=!` 正确 URL 编码，成功推流；日志脱敏为 `rtsp://***@...` 且不含明文密码；无凭据/错密码/越权路径 `other/cam1` 均被 401 拒绝；整体覆盖 `RTSP_URL` 成功推流到 `cam/cam2` |
-| 视频转码 + 推流 + HLS + 断流重连 | 本地 MediaMTX（`tests/mediamtx.auth.test.yml`）+ `tests/fake_mjpeg.py`（640×360@5fps，协议同 camera_service）+ `video/push_camera.sh` | ✅ 源未启动时自动重试；RTSP 输出 H.264 Constrained Baseline 640×480 8/1fps，4 秒 31 帧 ≈210kbps；HLS `/cam/cam1/index.m3u8` 主/子播放列表与 `.ts` 切片 200 且带 CORS；杀掉源再恢复后自动重连成功 |
+| 视频转码 + 推流 + HLS + 断流重连 | 本地 MediaMTX（`tests/mediamtx.auth.test.yml`）+ `tests/fake_mjpeg.py`（640×360@5fps，协议同 camera_service）+ `video/push_camera.sh` | ✅ 源未启动时自动重试；RTSP 输出 H.264 Constrained Baseline 640×480 8/1fps，4 秒 30 帧 ≈209kbps；LL-HLS `lowLatency` `/cam/cam1/index.m3u8` 主/子播放列表含 `#EXT-X-PART` / fMP4 切片且带 CORS；杀掉源再恢复后自动重连成功；推流看门狗假 ffmpeg 卡死 1s 内杀掉重启且日志脱敏；无头 Chrome 实测 LL-HLS 端到端约 2.22~2.32 秒 |
 | 浏览器 HLS 播放 | Chrome 157 无头 + `server/hls-player.html` + 本地 hls.js 拉本地 MediaMTX | ✅ 持续播放约 18 秒，分辨率 640×480，状态「播放中」（页面经 302 cookieCheck 与 session 流程正常播放） |
 | MediaMTX 配置合法性 | `mediamtx --validate-conf` 校验 `server/mediamtx.yml`（初始模板，未改动）与 `tests/mediamtx.auth.test.yml`（测试鉴权配置） | ✅ 两者均有效；仅监听 8554/8888（关闭 RTMP/WebRTC/SRT/MoQ/API 等） |
 

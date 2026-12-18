@@ -21,7 +21,7 @@ if [ "$(id -u)" -ne 0 ]; then
   exit 1
 fi
 
-UNITS="microfarm-gateway.service microfarm-pushcamera.service"
+UNITS="microfarm-gateway.service microfarm-pushcamera.service microfarm-pushcamera-hub.service"
 for unit in $UNITS; do
   systemctl disable --now "$unit" >/dev/null 2>&1 || true
   if [ -f "/etc/systemd/system/$unit" ]; then

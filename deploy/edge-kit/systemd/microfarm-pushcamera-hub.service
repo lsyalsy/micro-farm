@@ -1,0 +1,21 @@
+[Unit]
+Description=micro-farm Edge Video Hub RTSP Push (8210 -> cam/cam2)
+Documentation=file://@KIT_DIR@/README.md
+After=network-online.target microfarm-pushcamera.service
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+User=@RUN_USER@
+Group=@RUN_GROUP@
+WorkingDirectory=@KIT_DIR@/video
+EnvironmentFile=@KIT_DIR@/video/video.env
+Environment=VIDEO_ENV=@KIT_DIR@/video/video.env
+Environment=PUSH_ROLE=hub
+ExecStart=@KIT_DIR@/video/push_camera.sh
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

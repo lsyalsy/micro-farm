@@ -47,6 +47,10 @@ Windows 也可双击根目录 `启动演示.bat` 一键启动演示。可用环�
 | `CAMERA_UPLOAD_FRESH_SECONDS` | `45` | 直传帧超过该秒数未更新则离线 |
 | `CAMERA_BLOCK_PRIVATE_NETWORKS` | `0` | 设为 `1` 时禁止内网/回环摄像头地址（云元数据地址始终拦截） |
 | `DATA_FRESH_SECONDS` | `180` | 大屏实时数据新鲜度阈值 |
+| `SCREEN_HLS_STREAMS` | `USB=cam/cam1,指派=cam/cam2`（代码默认） | 大屏多路 HLS 完整覆盖（逗号分隔 `标签=路径` 或 `路径`）；只写一路为单卡片模式，空表示不展示卡片 |
+| `SCREEN_HLS_USB_PATH` / `SCREEN_HLS_HUB_PATH` | `cam/cam1` / `cam/cam2` | 分别覆盖 USB 直播、指派画面路径；`SCREEN_HLS_HUB_PATH=` 留空关闭第二路 |
+| `SCREEN_HLS_PATH` | 未设置 | 旧版单路兼容变量：显式设置（含空值）时只展示该路 |
+| `SCREEN_HLS_LLHLS` | `1` | `0` 时 hls.js 回退普通 HLS（`lowLatencyMode=false`、`liveSyncDurationCount=2`） |
 
 首次启动后，如需注册额外的硬件节点、传感器与摄像头，执行一次（幂等，可重复执行）：
 
@@ -83,11 +87,11 @@ $env:DB_BACKEND="sqlite"
 - 实时流：`http://<ESP32_IP>:81/stream`
 - 单帧抓拍：`http://<ESP32_IP>/capture`（80 端口）
 
-云端部署时不再使用 FRP 隧道，当前视频链路为 **Windows 本地 MJPEG（`8200~8203`）→ Ubuntu VM FFmpeg（`deploy/edge-kit/video/push_camera.sh`）→ 云端 MediaMTX RTSP（`8554`）→ HLS**；实时视频建议通过大屏 HLS 卡片或 ESP32 定时直传接入：
+云端部署时不再使用 FRP 隧道，当前视频链路为 **Windows 双路 MJPEG（USB 直播 `8200` / 视频中枢 `8210`，分区 `8201~8203` 保留）→ Ubuntu VM 双 FFmpeg（`deploy/edge-kit/video/push_camera.sh`）→ 云端 MediaMTX RTSP（`8554`，`cam/cam1` / `cam/cam2`）→ LL-HLS**；实时视频建议通过大屏双 HLS 卡片或 ESP32 定时直传接入：
 
 1. 电脑与摄像头连接同一热点，可用 `simulator/3-启动真实摄像头中转.bat` 启动本机 `127.0.0.1:8100` 中转服务（仅本机调试或作为推流源使用）；
-2. 在 Ubuntu VM 上按 `deploy/edge-kit/video/video.env.example` 配置 `video.env`，运行 `deploy/edge-kit/video/push_camera.sh`，由 FFmpeg 拉取 Windows MJPEG 并主动推送到云端 MediaMTX；
-3. 按 `deploy/edge-kit/server/HLS_SCREEN.md` 配置大屏 HLS（默认路径 `cam/cam1`）；如只需定时画面，优先使用上文的 ESP32 定时 JPEG 直传；
+2. 在 Ubuntu VM 上按 `deploy/edge-kit/video/video.env.example` 配置 `video.env`，运行 `deploy/edge-kit/video/push_camera.sh`（或 `sudo ./systemd/install_services.sh "$(pwd)" edge` 安装两个 systemd 推流服务），由 FFmpeg 分别把 `8200 -> cam/cam1`、`8210 -> cam/cam2` 推送到云端 MediaMTX；
+3. 大屏默认展示两张 HLS 卡片：`USB:cam/cam1`、`指派:cam/cam2`（可用 `SCREEN_HLS_STREAMS` 等环境变量覆盖/关闭第二路）；如只需定时画面，优先使用上文的 ESP32 定时 JPEG 直传；
 4. “抓拍保存”调用 `/capture` 保存 JPEG 到 `uploads/`，“抓拍识别”直接进入病虫害识别。
 
 本地开发时也可以把摄像头地址填为局域网完整地址 `http://<IP>:81/stream`，平台会自动补全抓拍地址。
@@ -97,20 +101,24 @@ $env:DB_BACKEND="sqlite"
 > 81 端口流不可用时，平台会自动降级为 80 端口抓拍流（约 1 帧/秒）。
 > ESP32 图传通常只稳定支持一个客户端；大屏和管理端同时打开时如画面卡住，先关闭其中一个页面再刷新。
 
-### 3.2 电脑端本地视频源（Computer微农园）
+### 3.2 电脑端本地视频源（双路：USB 实时 8200 + 指派画面 8210）
 
-1. 启动 `simulator/` 下的本地模拟器（双击 `1-启动模拟器与本地视频.bat`），本机 `127.0.0.1:8200` 提供与 ESP32 相同的 `/stream` 与 `/capture` 协议；
-2. 在模拟器面板（`http://127.0.0.1:8300`）“本地视频源”区域拖拽上传视频，上传后自动解码为按时间轴排列的 JPEG 数据包并按时间轴循环输出；
-3. 平台 `Computer微农园` 下 4 路摄像头地址已配置为 `http://127.0.0.1:8200/stream?c=1..4`；云端观看请由 VM 运行 `deploy/edge-kit/video/push_camera.sh` 拉取 MJPEG 并推送到云端 MediaMTX（RTSP → HLS），不再使用 FRP 映射。
+1. **真实 USB 摄像头场景**：先启动外部 USB 摄像头服务占用 `8200`（云端路径 `cam/cam1`，模拟器不占用、不重启）；再双击 `simulator/1-启动模拟器与本地视频.bat`（默认 `--no-video --video-hub`）启动模拟器面板 `8300` 与视频中枢 `8210`；
+2. 在模拟器面板（`http://127.0.0.1:8300`）“本地视频源”区域拖拽上传视频，上传后自动解码为按时间轴排列的 JPEG 数据包并循环输出；指派到“全景 / 指派画面（8210）”或分区 `8201~8203`；
+3. 本机链路：USB 直播 `http://127.0.0.1:8200/stream?c=1`；指派画面 `http://127.0.0.1:8210/stream?c=1`（`/health`、`/capture` 同协议）；
+4. 平台 `Computer微农园` 下 4 路摄像头地址仍为 `http://127.0.0.1:8200/stream?c=1..4`（USB 直播）；云端观看请由 VM 运行双推流服务，分别推送 `cam/cam1` 与 `cam/cam2`，不再使用 FRP 映射。
 
-### 3.3 HLS 播放地址（香港服务器）
+### 3.3 HLS 播放地址与 LL-HLS（香港服务器）
 
-HLS 播放路径统一按摄像头路径 `cam/cam1` 核对：
+大屏默认同时展示两张 HLS 卡片（`/api/screen/dashboard` 的 `hls_streams`）：
 
-- 播放列表：`http://8.210.39.250:8888/cam/cam1/index.m3u8`（若使用 nginx 80 端口同源反代则为 `http://8.210.39.250/cam/cam1/index.m3u8`，详见 `deploy/edge-kit/server/HLS_SCREEN.md`）
-- 页面预览：`http://8.210.39.250:8888/cam/cam1/`
+- USB 直播：`http://8.210.39.250:8888/cam/cam1/index.m3u8`（或 nginx 同源 `http://8.210.39.250/hls/cam/cam1/index.m3u8`）
+- 指派画面：`http://8.210.39.250:8888/cam/cam2/index.m3u8`（或同源 `/hls/cam/cam2/index.m3u8`）
+- 页面预览：`http://8.210.39.250:8888/cam/cam1/`、`http://8.210.39.250:8888/cam/cam2/`
 
-> 当前视频链路为 Windows MJPEG → VM FFmpeg → 云端 RTSP → HLS，FRP 已废弃；若通过 `farm_id` 或摄像头配置变更推流路径，请保持 `cam/cam1` 这一路径一致，避免文档与播放器地址不一致。
+- 只配一路时保持单卡片兼容（如 `SCREEN_HLS_STREAMS=cam/cam1` 或旧变量 `SCREEN_HLS_PATH=cam/cam1`）。
+- 每张卡片独立加载、断流占位、自动重连与销毁定时器；支持 hls.js 与原生 HLS 回退。
+- LL-HLS：MediaMTX 模板 `hlsVariant: lowLatency`，hls.js 默认 `lowLatencyMode: true`、`liveSyncDurationCount: 1`，目标 1~3 秒；若现场不稳定，设 `SCREEN_HLS_LLHLS=0` 并将服务端回退 `hlsVariant: mpegts`（延迟约 4~8 秒）。本次不修改现网 MediaMTX/nginx，现网是否启用 LL-HLS 由管理员单独更新，前端两种模式均兼容。
 
 ## 4. 目录结构
 
@@ -132,12 +140,13 @@ app/
 │   ├── favicon.svg
 │   ├── camera-offline.jpg
 │   └── video1.svg ~ video4.svg
-├── tests/                # 154 条 pytest 用例（临时 SQLite，不依赖外部服务）
+├── tests/                # 164 条 pytest 用例（临时 SQLite，不依赖外部服务）
 │   ├── test_app.py       # 后端接口与功能（含跨农园隔离、摄像头直传、性能回归）
 │   ├── test_security.py  # 安全项：上传、Cookie、SSRF、设备鉴权、越权、XSS
 │   ├── test_cleanup.py   # FRP 清理与 Windows .bat 编码/换行回归检查
 │   ├── test_simulator.py / test_simulator_hardening.py / test_protocols.py
 │   ├── test_hardware_pins.py / test_hls.py / test_ui_mobile.py / test_edge_systemd.py
+│   ├── test_dual_video.py # 8200 外部占用 + 8210 视频中枢、多 HLS 双卡片、推流看门狗/双路配置
 │   └── test_parity_features.py
 ├── tools/
 │   ├── setup_groups.py         # 双微农园分组初始化脚本
@@ -158,7 +167,7 @@ cd app
 TEST_DB_BACKEND=sqlite pytest -q
 ```
 
-测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 **154 条**用例，Linux 下全部通过（约 1~2 分钟；部分 Unix PTY / systemd 用例在 Windows 上跳过），覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF 防护、XSS 转义、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入、FRP 清理与 Windows .bat 回归，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
+测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 **164 条**用例，Linux 下全部通过（约 2 分钟；部分 Unix PTY / systemd 用例在 Windows 上跳过），覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF 防护、XSS 转义、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入、FRP 清理与 Windows .bat 回归、双路视频（8200 外部占用不冲突 + 8210 视频中枢上传/指派/取流）、大屏多 HLS 路径/双卡片/LL-HLS 开关、推流看门狗（假 ffmpeg 卡死杀进程重启与日志脱敏）、三个 systemd 单元渲染，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
 
 ## 6. 主要接口
 

@@ -827,7 +827,10 @@ async function load() {
     renderSensors(body.latest);
     renderAlerts(body.alerts, fresh);
     renderDevice(body.device, body.system);
-    if (window.ScreenHls) window.ScreenHls.configure(body.hls);
+    if (window.ScreenHls) {
+      const hlsStreams = body.hls_streams || (body.hls ? [body.hls] : []);
+      window.ScreenHls.configure(hlsStreams, { llhls: body.hls_llhls !== false });
+    }
     drawAll(body);
   } catch (err) {
     if (seq !== state.dashboardSeq) return;
@@ -859,6 +862,7 @@ async function init() {
   window.addEventListener("pagehide", () => {
     state.cameraSeq += 1;
     stopAllCameraFeeds();
+    if (window.ScreenHls) window.ScreenHls.destroy();
   });
   window.addEventListener("resize", () => {
     clearTimeout(window.__resizeTimer);

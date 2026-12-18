@@ -157,12 +157,13 @@ LEVEL2="$(echo "$HLS_BODY" | grep -v '^#' | grep -m1 . | tr -d '\r' || true)"
 HLS_BASE="$(dirname "$HLS_URL")"
 if [ -n "$LEVEL2" ]; then
   MEDIA_BODY="$(curl -sS -m 8 "${HLS_BASE%/}/${LEVEL2}" 2>/dev/null || true)"
-  echo "$MEDIA_BODY" | head -10 | sed 's/^/    /'
-  if echo "$MEDIA_BODY" | grep -q '\.ts'; then pass "媒体播放列表包含 TS 切片"; else fail "媒体播放列表无 TS 切片"; fi
-  SEG="$(echo "$MEDIA_BODY" | grep -v '^#' | grep -m1 '\.ts' | tr -d '\r' || true)"
+  echo "$MEDIA_BODY" | head -14 | sed 's/^/    /'
+  if echo "$MEDIA_BODY" | grep -qE '\.(ts|mp4)'; then pass "媒体播放列表包含切片（LL-HLS fMP4 / TS）"; else fail "媒体播放列表无切片"; fi
+  if echo "$MEDIA_BODY" | grep -qE '^#EXT-X-(PART|PRELOAD-HINT)'; then pass "媒体播放列表包含 LL-HLS PART/PRELOAD-HINT"; else fail "媒体播放列表缺少 LL-HLS PART 标记"; fi
+  SEG="$(echo "$MEDIA_BODY" | grep -v '^#' | grep -m1 -E '\.(ts|mp4)' | tr -d '\r' || true)"
   if [ -n "$SEG" ]; then
-    SEG_CODE="$(curl -sS -m 8 -o "$WORK/seg.ts" -w '%{http_code}' "${HLS_BASE%/}/${SEG}" 2>/dev/null || echo 000)"
-    SEG_SIZE="$(stat -c %s "$WORK/seg.ts" 2>/dev/null || echo 0)"
+    SEG_CODE="$(curl -sS -m 8 -o "$WORK/seg.bin" -w '%{http_code}' "${HLS_BASE%/}/${SEG}" 2>/dev/null || echo 000)"
+    SEG_SIZE="$(stat -c %s "$WORK/seg.bin" 2>/dev/null || echo 0)"
     if [ "$SEG_CODE" = "200" ] && [ "$SEG_SIZE" -gt 1000 ]; then pass "HLS 切片可下载（${SEG_SIZE}B）"; else fail "HLS 切片下载异常（HTTP $SEG_CODE, ${SEG_SIZE}B）"; fi
   else
     fail "媒体播放列表未解析出切片地址"

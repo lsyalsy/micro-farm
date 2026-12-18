@@ -23,8 +23,8 @@ hlsAddress: :8888
 hlsEncryption: false
 hlsAllowOrigins: ["*"]
 hlsAlwaysRemux: true
-hlsVariant: mpegts
-hlsSegmentCount: 5
+hlsVariant: lowLatency
+hlsSegmentCount: 7
 hlsSegmentDuration: 1s
 hlsPartDuration: 200ms
 hlsSegmentMaxSize: 50M

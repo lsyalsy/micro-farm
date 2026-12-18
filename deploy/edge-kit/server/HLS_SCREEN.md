@@ -1,17 +1,18 @@
 # 把 HLS 地址接入现有大屏（micro-farm）
 
-> 目标：香港服务器 MediaMTX 把 VM 推上来的 RTSP 转成 HLS（8888），在现有数据大屏 `/` 里增加一路可播放的 HLS 画面。
-> 本说明只涉及前端静态片段与 nginx 配置，**不修改数据库、Flask API、现有 MJPEG 摄像头逻辑，也不修改服务器上的 MediaMTX 配置**；不改也能正常回退。
+> **v1.1.0 更新**：项目大屏已内置双路 HLS 卡片（默认 `USB:cam/cam1`、`指派:cam/cam2`，独立加载/断流占位/自动重连，支持 `SCREEN_HLS_STREAMS` 等环境变量与 `SCREEN_HLS_LLHLS=0` 回退，见 `app/README.md`）；LL-HLS 对应 MediaMTX 模板 `hlsVariant: lowLatency` 与 hls.js `lowLatencyMode: true`、`liveSyncDurationCount: 1`（目标 1~3 秒；不稳定时回退 `mpegts` + `SCREEN_HLS_LLHLS=0`，约 4~8 秒）。本文档保留播放地址、验证、nginx 同源反代与排错参考；第 3 节为早期手工接入片段，当前仓库已直接实现，无需重复添加。
+> 本说明不改数据库与服务器上的 MediaMTX 配置；**本次未修改现网服务器、MediaMTX、nginx 或用户 VM**，现网配置需管理员按模板单独变更。
 >
 > **当前服务器侧前提**：MediaMTX 已启用推流鉴权（账号 `edge-publisher`，路径规则 `cam/<摄像头名称>`，公网 8554 已通），推流凭据在服务器 `/etc/mediamtx/credentials.env`，只填在 VM 本地 `video/video.env`（不提交仓库、不写入本文档/前端）；HLS 观看为只读公开，无需推流凭据。`server/install_mediamtx.sh`、`server/mediamtx.yml` 仅为全新机器参考模板（其中示例地址可能仍是旧路径、未启用鉴权，未随现网改动），**不要在现网重跑或覆盖服务器配置**；现网以服务器实际配置与本文档为准，暂不收紧安全组。
 
 ## 1. HLS 播放地址
 
 ```text
-http://8.210.39.250:8888/cam/cam1/index.m3u8
+USB 直播 ：http://8.210.39.250:8888/cam/cam1/index.m3u8
+指派画面 ：http://8.210.39.250:8888/cam/cam2/index.m3u8
 ```
 
-- 路径规则为 `cam/<摄像头名称>`，默认流名 `cam/cam1`（对应 VM 推流脚本 `STREAM_PATH=cam/cam1`）；若推流改为 `cam/cam2`，HLS 地址相应为 `http://8.210.39.250:8888/cam/cam2/index.m3u8`。
+- 路径规则为 `cam/<摄像头名称>`，双路默认 `cam/cam1`（USB 直播，VM `microfarm-pushcamera.service`）与 `cam/cam2`（模拟器指派画面，VM `microfarm-pushcamera-hub.service`，`PUSH_ROLE=hub`）。
 - 前提：香港服务器 MediaMTX 已运行并启用鉴权；Ubuntu VM 上的 `video/push_camera.sh` 已用 `PUBLISH_USER`/`PUBLISH_PASS` 推流成功（凭据从服务器 `/etc/mediamtx/credentials.env` 获取，只放 VM 本地 `video/video.env`；默认拼出 `rtsp://edge-publisher:<密码>@8.210.39.250:8554/cam/cam1`）。
 - 浏览器（hls.js / Safari 原生）会自动跟随 MediaMTX v1.22 首次访问的 `302 -> ?cookieCheck=1` 防爬跳转，播放器里直接填上面的地址即可。
 - 用 `curl` 自检时必须加 `-L`（否则只看到空 302）：
@@ -149,6 +150,17 @@ sudo systemctl restart microfarm
         proxy_read_timeout 60s;
         add_header Access-Control-Allow-Origin * always;
     }
+    # 指派画面第二路：同样保持 /cam/cam2/ 前缀
+    location ^~ /cam/cam2/ {
+        proxy_pass http://127.0.0.1:8888/cam/cam2/;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_buffering off;
+        proxy_cache off;
+        proxy_read_timeout 60s;
+        add_header Access-Control-Allow-Origin * always;
+    }
 ```
 
 ```bash
@@ -169,7 +181,7 @@ curl -sSL -m 8 http://8.210.39.250/cam/cam1/index.m3u8 | head -8
 |---|---|
 | 分辨率 / 帧率 | 640×480 / 约 8 fps（H.264 Constrained Baseline） |
 | 码率 | 约 200~450 kbps（FFmpeg `BITRATE=350k` / `MAXRATE=450k`） |
-| 端到端延迟 | 约 4~8 秒（GOP 2 秒 + HLS 2 秒切片 + 播放器 2 片缓冲） |
+| 端到端延迟 | LL-HLS（`hlsVariant: lowLatency` + hls.js `lowLatencyMode` + `liveSyncDurationCount: 1`）目标 1~3 秒；回退普通 `mpegts` HLS 约 4~8 秒 |
 | 无推流时 | `index.m3u8` 返回 404；有推流后自动恢复，无须重启 MediaMTX |
 | 大屏原有 MJPEG | 保持原样；HLS 卡片是新增 DOM，不影响 `screen.js` 的摄像头轮询 |
 

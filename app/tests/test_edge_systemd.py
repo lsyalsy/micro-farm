@@ -16,10 +16,11 @@ def test_edge_kit_systemd_units_and_scripts(tmp_path):
     systemd_dir = ROOT / "deploy" / "edge-kit" / "systemd"
     gateway_unit = (systemd_dir / "microfarm-gateway.service").read_text(encoding="utf-8")
     video_unit = (systemd_dir / "microfarm-pushcamera.service").read_text(encoding="utf-8")
+    hub_unit = (systemd_dir / "microfarm-pushcamera-hub.service").read_text(encoding="utf-8")
     install_sh = (systemd_dir / "install_services.sh").read_text(encoding="utf-8")
     uninstall_sh = (systemd_dir / "uninstall_services.sh").read_text(encoding="utf-8")
 
-    for unit in (gateway_unit, video_unit):
+    for unit in (gateway_unit, video_unit, hub_unit):
         assert "After=network-online.target" in unit
         assert "Wants=network-online.target" in unit
         assert "User=@RUN_USER@" in unit and "User=root" not in unit
@@ -29,6 +30,10 @@ def test_edge_kit_systemd_units_and_scripts(tmp_path):
     assert "WorkingDirectory=@KIT_DIR@/gateway" in gateway_unit
     assert "WorkingDirectory=@KIT_DIR@/video" in video_unit
     assert "EnvironmentFile=@KIT_DIR@/video/video.env" in video_unit
+    assert "WorkingDirectory=@KIT_DIR@/video" in hub_unit
+    assert "EnvironmentFile=@KIT_DIR@/video/video.env" in hub_unit
+    assert "Environment=PUSH_ROLE=hub" in hub_unit
+    assert "8210" in hub_unit and "cam/cam2" in hub_unit
 
     for script in (install_sh, uninstall_sh):
         assert script.startswith("#!/usr/bin/env bash")
@@ -37,7 +42,10 @@ def test_edge_kit_systemd_units_and_scripts(tmp_path):
     assert "chmod 600 \"$VIDEO_ENV\"" in install_sh
     assert "systemctl daemon-reload" in install_sh
     assert "systemctl enable --now microfarm-gateway.service microfarm-pushcamera.service" in install_sh
+    assert "microfarm-pushcamera-hub.service" in install_sh
+    assert "render_unit microfarm-pushcamera-hub.service" in install_sh
     assert "systemctl disable --now" in uninstall_sh
+    assert "microfarm-pushcamera-hub.service" in uninstall_sh
     assert "rm -f \"/etc/systemd/system/$unit\"" in uninstall_sh
     assert "--purge" in uninstall_sh
 
@@ -65,12 +73,13 @@ def test_edge_kit_systemd_units_and_scripts(tmp_path):
     env_file.write_text("WIN_HOST=192.0.2.10\nSTREAM_PATH=cam/cam1\n", encoding="utf-8")
     rendered = []
     for name, content in (("microfarm-gateway.service", gateway_unit),
-                          ("microfarm-pushcamera.service", video_unit)):
+                          ("microfarm-pushcamera.service", video_unit),
+                          ("microfarm-pushcamera-hub.service", hub_unit)):
         text = (content.replace("@KIT_DIR@", str(kit_dir))
                 .replace("@RUN_USER@", run_user)
                 .replace("@RUN_GROUP@", run_group)
                 .replace("@PYTHON_BIN@", python_bin))
-        if name == "microfarm-pushcamera.service":
+        if "pushcamera" in name:
             text = text.replace(f"EnvironmentFile={kit_dir}/video/video.env",
                                 f"EnvironmentFile={env_file}")
         path = tmp_path / name
