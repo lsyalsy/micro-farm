@@ -10,6 +10,7 @@
 | [app/README.md](../app/README.md) | Flask 应用说明、环境变量、摄像头接入、主要 API 一览、安全说明 |
 | [deploy/school-server/README.md](../deploy/school-server/README.md) | 学校 Ubuntu 22.04/24.04 一键部署、升级/回滚、备份恢复、健康检查、离线 wheel 安装 |
 | [docs/screen-backfill-cleanup.md](screen-backfill-cleanup.md) | 大屏演示补点默认关闭说明、历史 793 条补点特征与 `cleanup_screen_backfill.py` 清理步骤 |
+| [samples/README.md](../samples/README.md) / [docs/archive-sample-data.md](archive-sample-data.md) | 项目归档边界、完全合成脱敏样例库 `samples/microfarm-sample.db` 用途/启动/演示账号/重置方法（生产库与上传文件不在仓库中） |
 | [.github/workflows/tests.yml](../.github/workflows/tests.yml) | GitHub Actions：Python 3.10 / 3.12 自动运行 SQLite 全量测试 |
 
 ## 2. 测试与测试报告
@@ -35,7 +36,8 @@ TEST_DB_BACKEND=sqlite pytest -q
 | 文档 / 目录 | 内容 |
 |---|---|
 | [deploy/school-server/](../deploy/school-server) | 学校服务器一键部署套件：`install.sh`、systemd、nginx、`.env.example`、`bootstrap_db.py`、`backup.sh`、`restore.sh`、`healthcheck.sh`、`verify.sh` |
-| [scripts/](../scripts) | 离线 wheel 导出/安装、源码包构建与历史大屏补点清理脚本（`export_wheels.sh`、`install_offline.sh`、`build_release.sh`、`cleanup_screen_backfill.py`） |
+| [scripts/](../scripts) | 离线 wheel 导出/安装、源码包构建、样例库生成与历史大屏补点清理脚本（`export_wheels.sh`、`install_offline.sh`、`build_release.sh`、`build_sample_db.py`、`cleanup_screen_backfill.py`） |
+| [samples/](../samples) | 完全合成脱敏样例库 `microfarm-sample.db` 与说明（不含生产数据/真实凭据/上传文件） |
 | [app/deploy/](../app/deploy) | 历史演示环境 systemd / nginx 配置模板（香港演示实例） |
 | [deploy/demo-kit/README.md](../deploy/demo-kit/README.md) | 本地宿主机 + Ubuntu VM 演示启动套件 |
 | [deploy/edge-kit/README.md](../deploy/edge-kit/README.md) | VM 边缘网关、systemd 托管、推流与 HLS 部署说明（FRP 已废弃，当前替代链路：边缘网关 HTTP 主动推送 + Windows MJPEG → VM FFmpeg → 云端 RTSP/HLS） |

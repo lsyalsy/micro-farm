@@ -30,7 +30,12 @@ cd app
 DB_BACKEND=sqlite python app.py
 ```
 
-Windows 也可双击根目录 `启动演示.bat` 一键启动演示。可用环境变量：
+Windows 也可双击根目录 `启动演示.bat` 一键启动演示。
+
+> **归档样例库（v1.2.0）**：`samples/microfarm-sample.db` 为完全合成脱敏样例数据（2 示例农场 / 2 节点 / 13 传感器 / 3757 条 24h 读数；唯一演示账号 `demo / Demo@12345`，仅本地演示，上线必须修改）。建议先复制到临时目录再启动：
+> `cp samples/microfarm-sample.db /tmp/microfarm-sample.db && cd app && DB_BACKEND=sqlite DB_PATH=/tmp/microfarm-sample.db UPLOAD_DIR=/tmp/microfarm-uploads python app.py`。仓库样例库不包含生产库、审计日志、上传文件或任何凭据，详见 [samples/README.md](../samples/README.md) 与 [docs/archive-sample-data.md](../docs/archive-sample-data.md)。
+
+可用环境变量：
 
 | 配置项 | 默认值 | 说明 |
 |---|---|---|
@@ -142,7 +147,7 @@ app/
 │   ├── favicon.svg
 │   ├── camera-offline.jpg
 │   └── video1.svg ~ video4.svg
-├── tests/                # 168 条 pytest 用例（临时 SQLite，不依赖外部服务）
+├── tests/                # 170 条 pytest 用例（临时 SQLite，不依赖外部服务）
 │   ├── test_app.py       # 后端接口与功能（含跨农园隔离、摄像头直传、性能回归）
 │   ├── test_security.py  # 安全项：上传、Cookie、SSRF、设备鉴权、越权、XSS
 │   ├── test_cleanup.py   # FRP 清理与 Windows .bat 编码/换行回归检查
@@ -150,6 +155,7 @@ app/
 │   ├── test_hardware_pins.py / test_hls.py / test_ui_mobile.py / test_edge_systemd.py
 │   ├── test_dual_video.py # 8200 外部占用 + 8210 视频中枢、多 HLS 双卡片、推流看门狗/双路配置
 │   ├── test_screen_backfill.py # 补点默认关闭、演示开启与清理脚本 dry-run/apply
+│   ├── test_sample_database.py # 归档样例库完整性/脱敏/登录与大屏冒烟
 │   └── test_parity_features.py
 ├── tools/
 │   ├── setup_groups.py         # 双微农园分组初始化脚本
@@ -170,7 +176,7 @@ cd app
 TEST_DB_BACKEND=sqlite pytest -q
 ```
 
-测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 **168 条**用例，Linux 下全部通过（约 2 分钟；部分 Unix PTY / systemd 用例在 Windows 上跳过），覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF 防护、XSS 转义、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入、FRP 清理与 Windows .bat 回归、双路视频（8200 外部占用不冲突 + 8210 视频中枢上传/指派/取流）、大屏多 HLS 路径/双卡片/LL-HLS 开关、推流看门狗（假 ffmpeg 卡死杀进程重启与日志脱敏）、三个 systemd 单元渲染，大屏补点默认关闭/演示开启/清理脚本精确删除，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
+测试统一在临时目录创建独立 SQLite 数据库，不会连接或重置 SQL Server，也不会影响正式数据。当前共 **170 条**用例，Linux 下全部通过（约 2 分钟；部分 Unix PTY / systemd 用例在 Windows 上跳过），覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF 防护、XSS 转义、园区 CRUD、设备心跳、遥测去重与阈值告警、看板、历史与 CSV、灌溉防重放与设备回执、告警确认、摄像头 CRUD、地址规范化、直传 Token/鉴权/大小限制/最新帧/断线保留/Token 轮换、用户管理与删除规则、病虫害识别、审计和 SQL 注入、FRP 清理与 Windows .bat 回归、双路视频（8200 外部占用不冲突 + 8210 视频中枢上传/指派/取流）、大屏多 HLS 路径/双卡片/LL-HLS 开关、推流看门狗（假 ffmpeg 卡死杀进程重启与日志脱敏）、三个 systemd 单元渲染，大屏补点默认关闭/演示开启/清理脚本精确删除，以及模拟器配置驱动、物理模型、故障注入、场景回放、双角色、传输适配器、控制面 API、LoRa 分片/丢包重传、ZigBee 多跳重路由/断链/休眠集中上报、RS485 帧与 PTY、网关协议适配层混合场景端到端等。
 
 ## 6. 主要接口
 

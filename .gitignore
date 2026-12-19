@@ -7,6 +7,7 @@
 !/wokwi/
 !/docs/
 !/scripts/
+!/samples/
 !/.github/
 !/README.md
 !/LICENSE
@@ -32,11 +33,16 @@ env/
 # 运行时产物
 *.log
 *.err
+# 仅允许跟踪完全合成脱敏样例库；其他 *.db 一律忽略
+*.db
+!samples/microfarm-sample.db
 app/farm.db
 app/microfarm.db
 app/*.db
 *.db-shm
 *.db-wal
+samples/*.db-shm
+samples/*.db-wal
 app/data/
 app/instance/
 app/uploads/*

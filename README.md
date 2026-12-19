@@ -1,9 +1,10 @@
 # 微农云智（micro-farm）
 
-微农园智慧农业管理平台（物联网课程综合项目，v1.1.1）。基于 **Python 3.10+ / Flask 3 / SQLite / 原生 HTML·CSS·JS·Canvas**，配合 ESP32-S3 传感器节点、ESP32-S3 摄像头节点、电脑端本地模拟器与边缘网关，完成设备上报、环境监测大屏、告警与灌溉控制、视频监控、病虫害识别、用户权限与审计的完整闭环。
+微农园智慧农业管理平台（物联网课程综合项目，v1.2.0 归档版）。基于 **Python 3.10+ / Flask 3 / SQLite / 原生 HTML·CSS·JS·Canvas**，配合 ESP32-S3 传感器节点、ESP32-S3 摄像头节点、电脑端本地模拟器与边缘网关，完成设备上报、环境监测大屏、告警与灌溉控制、视频监控、病虫害识别、用户权限与审计的完整闭环。
 
 > v1.1.0 新增 **双路视频 + LL-HLS**：USB 直播固定 `8200 -> cam/cam1`，模拟器上传/指派画面走 `8210 视频中枢 -> cam/cam2`；大屏默认同时展示 `USB` 与 `指派` 两张 HLS 卡片（可配、单路兼容），推流脚本带 20 秒无新帧/发送队列卡死看门狗。
 > v1.1.1 **默认关闭大屏演示补点**（`SCREEN_BACKFILL_ENABLED=0`）：启动/重载/健康检查/大屏 GET 不再写入假读数；仅显式开启演示开关时按 `SCREEN_BACKFILL_MINUTES`（默认 61）补点。历史 793 条补点可用 `scripts/cleanup_screen_backfill.py` 先 dry-run 再清理（见 [docs/screen-backfill-cleanup.md](docs/screen-backfill-cleanup.md)）。
+> v1.2.0 **归档版 / 完全合成脱敏样例数据**：新增 `samples/microfarm-sample.db`（不含任何生产数据/真实凭据/上传文件）与可复现生成脚本 `scripts/build_sample_db.py`；启动方式与演示账号见 [samples/README.md](samples/README.md)，归档边界见 [docs/archive-sample-data.md](docs/archive-sample-data.md)。
 
 - 完整文档索引：[docs/README.md](docs/README.md)
 - 学校 Ubuntu 服务器一键部署：[deploy/school-server/README.md](deploy/school-server/README.md)
@@ -72,18 +73,22 @@ micro-farm/
 │   ├── requirements.lock       # 锁定依赖（pip freeze，兼容 Python 3.10/3.12）
 │   ├── templates/              # screen.html / login.html / dashboard.html / ops.html
 │   ├── static/                 # 样式、脚本、本地 Bootstrap 5、HLS 播放器、离线占位图
-│   ├── tests/                  # pytest 用例（168 条，临时 SQLite，不依赖外部服务）
+│   ├── tests/                  # pytest 用例（170 条，临时 SQLite，不依赖外部服务）
 │   ├── tools/                  # 分组初始化、夜间检查点等辅助工具
 │   └── deploy/                 # 历史演示环境 systemd / nginx 模板
 ├── deploy/
 │   ├── school-server/          # 学校 Ubuntu 服务器一键部署套件（推荐部署入口）
 │   ├── edge-kit/               # VM 边缘网关、推流、MediaMTX / HLS 配置与测试
 │   └── demo-kit/               # 本地宿主机 + Ubuntu VM 演示启动套件
+├── samples/
+│   ├── microfarm-sample.db     # 完全合成脱敏样例库（2 示例农场/2 节点/13 传感器/3757 读数；不含生产数据）
+│   └── README.md               # 样例库用途、启动方式、演示账号 demo / Demo@12345、重置方法
 ├── scripts/
 │   ├── export_wheels.sh        # 导出离线 wheel 缓存
 │   ├── install_offline.sh      # 离线 wheel 安装（调用 school-server/install.sh）
 │   ├── cleanup_screen_backfill.py # 安全清理历史大屏演示补点（默认 dry-run）
-│   └── build_release.sh        # 从干净克隆构建源码发布 zip 并校验
+│   ├── build_sample_db.py      # 从临时空库生成完全合成脱敏样例库（固定随机种子）
+│   └── build_release.sh        # 从干净克隆构建源码发布 zip 并校验（含 samples/）
 ├── hardware/                   # ESP32-S3 MicroPython 固件（sensor / camera / relay）
 ├── wokwi/                      # Wokwi ESP32-S3 仿真工程与共享模块同步脚本
 ├── simulator/                  # 电脑端本地模拟器（配置驱动、故障注入、多协议链路、摄像头服务）
@@ -134,6 +139,27 @@ sudo ./install.sh --prefix /opt/micro-farm --port 8000
 
 脚本会创建独立 venv、优先按 `app/requirements.lock` 安装依赖、初始化 SQLite、随机生成 `.env` 密钥（权限 600）、渲染并安装 systemd 与 nginx 配置。详见 [deploy/school-server/README.md](deploy/school-server/README.md)；离线环境可先用 `scripts/export_wheels.sh` 导出 wheel，再用 `scripts/install_offline.sh` 安装。
 
+## 项目归档与样例数据
+
+仓库为课程项目归档版（`v1.2.0`），提供一份**完全合成、脱敏的样例数据库** `samples/microfarm-sample.db`（约 1.2 MB）：
+
+- 内容：2 个示例农场（`示例农场 A/B`）、2 个示例节点/网关、13 个传感器、24 小时 5 分钟间隔读数 **3757 行**、7 条阈值规则、4 条合成告警、4 条合成灌溉任务/回执；`audit_log`、`camera`、`video_record`、`pest_report` 为空表；
+- 唯一账号：`demo` / `Demo@12345`（角色 ADMIN，仅本地演示；上线前必须修改/删除）；
+- **生产数据不在仓库中**：生产/学校部署数据库、真实 `audit_log` 审计日志、上传文件/抓拍图片/录像、真实用户名/手机号、真实 IP/域名、摄像头/设备/推流凭据均未包含在仓库或样例库中；
+- 本地启动（建议先复制样例库到临时目录，避免应用写入 WAL/审计日志影响仓库文件）：
+
+  ```bash
+  cp samples/microfarm-sample.db /tmp/microfarm-sample.db
+  mkdir -p /tmp/microfarm-uploads
+  cd app
+  DB_BACKEND=sqlite DB_PATH=/tmp/microfarm-sample.db UPLOAD_DIR=/tmp/microfarm-uploads \
+  SCREEN_BACKFILL_ENABLED=0 python app.py
+  # 打开 http://127.0.0.1:5001/screen ，演示账号 demo / Demo@12345
+  ```
+
+- 重置/重新生成：`python3 scripts/build_sample_db.py` 或 `git checkout -- samples/microfarm-sample.db`；
+- 详见 [samples/README.md](samples/README.md) 与 [docs/archive-sample-data.md](docs/archive-sample-data.md)。
+
 ## 默认账号与修改方式
 
 首次初始化（演示数据）会创建以下账号：
@@ -166,7 +192,7 @@ cd app
 TEST_DB_BACKEND=sqlite pytest -q
 ```
 
-- 测试统一使用临时 SQLite 数据库，不连接外部服务；当前共 **168 条**用例，Linux 下全部通过（约 2 分钟；含双路视频 8200 占用/8210 取流、多 HLS 卡片与 LL-HLS 开关、推流看门狗假 ffmpeg 杀进程重启等回归，以及大屏补点默认关闭/演示开启/清理脚本 dry-run 与 --apply 精确删除等回归）；
+- 测试统一使用临时 SQLite 数据库，不连接外部服务；当前共 **170 条**用例，Linux 下全部通过（约 2 分钟；含双路视频 8200 占用/8210 取流、多 HLS 卡片与 LL-HLS 开关、推流看门狗假 ffmpeg 杀进程重启、大屏补点默认关闭/演示开启/清理脚本 dry-run 与 --apply 精确删除，以及样例库完整性/脱敏/登录大屏冒烟等回归）；
 - 覆盖登录锁定、会话与 Cookie 安全项、RBAC、跨农园越权隔离、设备接口 Token 鉴权、上传魔数/大小限制、摄像头 SSRF（元数据/重定向）防护、XSS 转义、园区/设备/遥测/阈值告警、看板/历史/CSV、灌溉防重放与设备回执、直传摄像头 Token/最新帧/断线保留、用户管理与删除规则、病虫害识别、审计与 SQL 注入；
 - 另含模拟器配置/物理模型/故障注入/场景回放、LoRa/ZigBee/RS485/WiFi 多协议链路、边缘网关队列与鉴权、systemd 单元与 Wokwi 引脚一致性测试，以及运行时/默认启动脚本不再引用 FRP 的回归测试；
 - 部分 Unix PTY / systemd 相关用例在 Windows 上会自动跳过；

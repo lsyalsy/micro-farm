@@ -4,7 +4,7 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
-VERSION="v1.1.1"
+VERSION="v1.2.0"
 REF=""
 OUTPUT_DIR="$REPO_ROOT/dist"
 
@@ -13,9 +13,9 @@ info() { echo "[信息] $*"; }
 
 usage() {
   cat <<'EOF'
-用法：build_release.sh [--version v1.1.1] [--ref <git-ref>] [--output DIR]
+用法：build_release.sh [--version v1.2.0] [--ref <git-ref>] [--output DIR]
 
-  --version VER   版本号，决定输出文件名 micro-farm-<VER>-source.zip（默认 v1.1.1）
+  --version VER   版本号，决定输出文件名 micro-farm-<VER>-source.zip（默认 v1.2.0）
   --ref REF       构建所用 git ref（默认优先使用 tag/分支 <version>，不存在则用 HEAD）
   --output DIR    输出目录（默认仓库根目录 dist/）
 EOF
@@ -66,7 +66,9 @@ find "$SRC_DIR" -path "$SRC_DIR/.git" -prune -o \
      -o -name 'venv' -o -name '.venv' -o -name 'node_modules' \) -type d -print0 \
   | xargs -0 rm -rf
 find "$SRC_DIR" -path "$SRC_DIR/.git" -prune -o \
-  \( -name '*.pyc' -o -name '*.pyo' -o -name '*.db' -o -name '*.db-shm' -o -name '*.db-wal' \
+  \( -name '*.pyc' -o -name '*.pyo' \
+     -o \( -name '*.db' ! -path "$SRC_DIR/samples/microfarm-sample.db" \) \
+     -o -name '*.db-shm' -o -name '*.db-wal' \
      -o -name '*.log' -o -name '*.err' -o -name '*.zip' -o -name '*.whl' \) -type f -print0 \
   | xargs -0 rm -f
 rm -rf "$SRC_DIR/.git" "$SRC_DIR/app/uploads" "$SRC_DIR/data" "$SRC_DIR/logs" "$SRC_DIR/dist"
@@ -75,14 +77,17 @@ rm -rf "$SRC_DIR/.git" "$SRC_DIR/app/uploads" "$SRC_DIR/data" "$SRC_DIR/logs" "$
 for required in README.md LICENSE app/app.py app/requirements.txt app/requirements.lock \
                 app/tests/test_app.py deploy/school-server/install.sh \
                 deploy/school-server/README.md scripts/build_release.sh \
-                .github/workflows/tests.yml; do
+                scripts/build_sample_db.py samples/microfarm-sample.db samples/README.md \
+                docs/archive-sample-data.md .github/workflows/tests.yml; do
   [[ -e "$SRC_DIR/$required" ]] || die "发布包缺少必要文件：$required"
 done
 
 # 校验：禁止残留敏感/运行产物
-if find "$SRC_DIR" \( -name '.env' -o -name '*.db' -o -name '*.sqlite' -o -name '*.pem' \
-     -o -name '*.key' -o -name '*.zip' \) -print | grep -q .; then
-  die "发布包中发现不应包含的文件（.env/数据库/私钥/zip 等）"
+if find "$SRC_DIR" \( -name '.env' -o -name '*.sqlite' -o -name '*.pem' \
+     -o -name '*.key' -o -name '*.zip' \
+     -o \( -name '*.db' ! -path "$SRC_DIR/samples/microfarm-sample.db" \) \
+     -o -name '*.db-shm' -o -name '*.db-wal' \) -print | grep -q .; then
+  die "发布包中发现不应包含的文件（.env/数据库/私钥/zip 等，样例库除外）"
 fi
 if [[ -d "$SRC_DIR/app/uploads" ]]; then
   die "发布包不应包含 app/uploads 运行目录"
@@ -126,7 +131,8 @@ info "打包 $ZIP_PATH ..."
     -x 'micro-farm/.git/*' \
        '*/__pycache__/*' '*.pyc' '*.pyo' \
        '*/venv/*' '*/.venv/*' \
-       '*.db' '*.db-shm' '*.db-wal' '*.sqlite' \
+       '*.db-shm' '*.db-wal' '*.sqlite' \
+       '*/data/*.db' '*/logs/*.db' '*/uploads/*.db' \
        '*.log' '*.err' '*.zip' '*.whl' \
        '*/uploads/*' '*/data/*' '*/logs/*' \
        '*/node_modules/*'
@@ -139,13 +145,17 @@ unzip -Z1 "$ZIP_PATH" > "$LIST"
 for entry in "micro-farm/README.md" "micro-farm/LICENSE" "micro-farm/app/app.py" \
              "micro-farm/app/tests/test_app.py" "micro-farm/docs/" \
              "micro-farm/hardware/" "micro-farm/simulator/" "micro-farm/deploy/school-server/install.sh" \
-             "micro-farm/.github/workflows/tests.yml" "micro-farm/app/requirements.lock"; do
+             "micro-farm/.github/workflows/tests.yml" "micro-farm/app/requirements.lock" \
+             "micro-farm/samples/" "micro-farm/samples/README.md" \
+             "micro-farm/samples/microfarm-sample.db" "micro-farm/docs/archive-sample-data.md"; do
   if ! grep -q "^${entry}" "$LIST"; then
     die "压缩包缺少条目：$entry"
   fi
 done
-if grep -Eq '^(micro-farm/\.git/|micro-farm/.*/__pycache__/|micro-farm/.*\.(db|pyc|log|zip)$|micro-farm/.*/uploads/)' "$LIST"; then
-  die "压缩包包含禁止条目（.git/缓存/数据库/日志/zip/上传）"
+BAD_ENTRIES="$(grep -E '^(micro-farm/\.git/|micro-farm/.*/__pycache__/|micro-farm/.*\.(pyc|log|zip)$|micro-farm/.*\.db(-shm|-wal)?$|micro-farm/.*/uploads/)' "$LIST" \
+  | grep -v '^micro-farm/samples/microfarm-sample\.db$' || true)"
+if [ -n "$BAD_ENTRIES" ]; then
+  die "压缩包包含禁止条目（.git/缓存/数据库/日志/zip/上传；仅 samples/microfarm-sample.db 例外）"
 fi
 
 # 计算大小与 SHA256
